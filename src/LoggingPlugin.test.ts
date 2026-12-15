@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Panel, consoleLogger, type KratosLogger } from '@maxal_studio/kratosjs';
-import { LoggingPlugin, redact, isSensitiveField } from './LoggingPlugin';
+import { LoggingPlugin, redact, isSensitiveField, scrubSecrets } from './LoggingPlugin';
 
 class Post {}
 let logged: any[];
@@ -174,6 +174,72 @@ describe('more sensitive data', () => {
 		expect(text).not.toContain('s3cret');
 		expect(text).not.toContain('hunter22');
 		expect(logged[0].error.message).toContain('Upstream refused');
+	});
+});
+
+describe('redaction gaps', () => {
+	it('never stores values nested deeper than the redaction walks', () => {
+		let deep: any = { password: 'hunter22', apiKey: 'k-123' };
+		for (let i = 0; i < 12; i++) deep = { level: deep };
+		const text = JSON.stringify(redact({ records: [deep] }));
+		expect(text).not.toContain('hunter22');
+		expect(text).not.toContain('k-123');
+		expect(text).toContain('[truncated]');
+	});
+
+	it('redacts other secret-looking names', () => {
+		const names = [
+			'passphrase',
+			'passcode',
+			'pinCode',
+			'mfaCode',
+			'authCode',
+			'securityCode',
+			'accessKey',
+			'aws_access_key',
+			'signingKey',
+			'encryptionKey',
+			'masterKey',
+			'bankIban',
+			'cardCvv',
+			'card_cvc',
+			'userSsn',
+			'loginPin',
+			'idJwt',
+			'accountNumber',
+		];
+		expect(names.filter(name => !isSensitiveField(name))).toEqual([]);
+		expect(
+			['postcode', 'countryCode', 'zipCode', 'productCode', 'keyboard', 'monkey', 'shipping', 'spinner', 'className', 'description'].some(
+				isSensitiveField,
+			),
+		).toBe(false);
+	});
+
+	it('scrubs the duplicate value out of unique-constraint errors', () => {
+		const mongo = scrubSecrets('E11000 duplicate key error collection: app.users index: apiKey_1 dup key: { apiKey: "sk_live_abc}123" }')!;
+		expect(mongo).not.toContain('sk_live_abc');
+		expect(mongo).toContain('E11000 duplicate key error collection: app.users index: apiKey_1 dup key:');
+		const mysql = scrubSecrets("Duplicate entry 'sk_live_abc' for key 'users.api_key'")!;
+		expect(mysql).not.toContain('sk_live_abc');
+		expect(mysql).toContain("for key 'users.api_key'");
+		const pg = scrubSecrets('duplicate key value violates unique constraint "users_api_key_unique"\nKey (api_key)=(sk_live_abc) already exists.')!;
+		expect(pg).not.toContain('sk_live_abc');
+		expect(pg).toContain('Key (api_key)=');
+	});
+});
+
+describe('the client IP', () => {
+	it('is stored only when it is an IP address that fits the column (the row is kept)', async () => {
+		const hooks = resourceHooks.get(Post);
+		const ips = ['1'.repeat(100), `::${'1:'.repeat(30)}1`, 'not-an-ip', '203.0.113.7, 10.0.0.1', '999.1.1.1'];
+		const valid = ['203.0.113.7', '2001:db8::1', '::1', '::ffff:192.0.2.1', 'fe80::1%eth0'];
+		for (const ip of [...ips, ...valid]) {
+			await hooks.afterDelete[0](hookCtx({ ip, input: { ids: ['7'] } }));
+		}
+		expect(logged).toHaveLength(ips.length + valid.length);
+		expect(logged.map(l => l.ip)).toEqual([...ips.map(() => undefined), ...valid]);
+		expect(logged[0]).toMatchObject({ operation: 'delete', recordId: '7' });
 	});
 });
 

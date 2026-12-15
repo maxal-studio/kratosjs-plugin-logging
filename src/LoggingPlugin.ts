@@ -9,15 +9,22 @@ import sq from './lang/sq';
 
 /**
  * Field names whose values never reach the log table: passwords and hashes, tokens and
- * session ids, auth headers and cookies, 2FA codes and secrets, payment and identity numbers.
- * Matched without case, `-` or `_`: a part anywhere in the name, a name exactly.
+ * session ids, keys, auth headers and cookies, 2FA codes and secrets, payment and identity
+ * numbers. Matched without case, `-` or `_`: a part anywhere in the name, a name exactly,
+ * or a name ending with one of the suffixes (`cardCvv`, `bankIban`, `loginPin`).
  */
 const SENSITIVE_PARTS = [
 	'password',
 	'passwd',
+	'passphrase',
+	'passcode',
 	'secret',
 	'token',
 	'apikey',
+	'accesskey',
+	'signingkey',
+	'encryptionkey',
+	'masterkey',
 	'receipt',
 	'privatekey',
 	'authorization',
@@ -26,12 +33,21 @@ const SENSITIVE_PARTS = [
 	'sessionid',
 	'totp',
 	'otpcode',
+	'pincode',
+	'mfacode',
+	'authcode',
+	'securitycode',
 	'verificationcode',
 	'recoverycode',
 	'backupcode',
 	'cardnumber',
+	'accountnumber',
 ];
-const SENSITIVE_NAMES = ['pass', 'hash', 'otp', 'pin', 'salt', 'cvv', 'cvc', 'ssn', 'iban', 'jwt'];
+const SENSITIVE_NAMES = ['pass', 'hash', 'salt'];
+const SENSITIVE_SUFFIXES = ['otp', 'pin', 'cvv', 'cvc', 'ssn', 'iban', 'jwt'];
+
+/** Nesting `redact` walks; anything deeper is stored as '[truncated]', never as is. */
+const MAX_REDACT_DEPTH = 8;
 
 /** Secrets that end up inside error text: JWTs, bearer/basic credentials, URL passwords, key=value pairs. */
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
@@ -40,6 +56,11 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
 	[/(\/\/[^/\s:@]+):[^@\s/]+@/g, '$1:[redacted]@'],
 	[/\b(password|passwd|pwd|secret|token|api_?key|access_token|refresh_token)=([^&\s]+)/gi, '$1=[redacted]'],
 	[/("(?:password|passwd|secret|token|apiKey|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"'],
+	// Unique-constraint errors quote the duplicate value (an API key, an email):
+	// MongoDB `dup key: { apiKey: "…" }`, MySQL `Duplicate entry '…' for key`, PostgreSQL `Key (col)=(…)`
+	[/(dup key: )\{.*\}/g, '$1{ [redacted] }'],
+	[/(Duplicate entry )'.*?'( for key)/g, "$1'[redacted]'$2"],
+	[/(Key \([^)]*\)=)\(.*?\)( already exists)/g, '$1([redacted])$2'],
 ];
 
 /** `text` with the secrets error messages commonly carry replaced by '[redacted]'. */
@@ -50,16 +71,22 @@ export function scrubSecrets(text: string | undefined): string | undefined {
 
 export function isSensitiveField(name: string): boolean {
 	const key = name.toLowerCase().replace(/[-_]/g, '');
-	return SENSITIVE_NAMES.includes(key) || SENSITIVE_PARTS.some(part => key.includes(part));
+	return (
+		SENSITIVE_NAMES.includes(key) ||
+		SENSITIVE_SUFFIXES.some(suffix => key.endsWith(suffix)) ||
+		SENSITIVE_PARTS.some(part => key.includes(part))
+	);
 }
 
 /**
- * A copy of `value` with sensitive fields replaced by '[redacted]', at any depth.
- * Logged records and inputs are readable by everyone who can open the Logs resource.
+ * A copy of `value` with sensitive fields replaced by '[redacted]'. Objects nested deeper
+ * than 8 levels are stored as '[truncated]': never unchecked. Logged records and inputs are
+ * readable by everyone who can open the Logs resource.
  */
 export function redact(value: unknown, depth = 0): unknown {
-	if (value === null || typeof value !== 'object' || depth > 8) return value;
+	if (value === null || typeof value !== 'object') return value;
 	if (value instanceof Date) return value;
+	if (depth > MAX_REDACT_DEPTH) return '[truncated]';
 	if (Array.isArray(value)) return value.map(item => redact(item, depth + 1));
 	const source = typeof (value as any).toJSON === 'function' ? (value as any).toJSON() : value;
 	if (source === null || typeof source !== 'object') return source;
@@ -68,6 +95,21 @@ export function redact(value: unknown, depth = 0): unknown {
 		out[key] = isSensitiveField(key) ? '[redacted]' : redact(item, depth + 1);
 	}
 	return out;
+}
+
+/** Longest value the `ip` column holds (`varchar(64)`). */
+const IP_MAX_LENGTH = 64;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+/** IPv6 in any notation (`::1`, `::ffff:192.0.2.1`), with an optional zone (`%eth0`). */
+const IPV6 = /^(?=.*:.*:)[0-9a-f:.]{2,45}(?:%[\w.-]+)?$/i;
+
+/**
+ * The client IP when it is one and fits the column, else undefined. The address may come
+ * from a client-controlled header (`trustProxy`): an over-long value would fail the insert
+ * and lose the whole row.
+ */
+function storableIp(ip: unknown): string | undefined {
+	return typeof ip === 'string' && ip.length <= IP_MAX_LENGTH && (IPV4.test(ip) || IPV6.test(ip)) ? ip : undefined;
 }
 
 /** Operations the plugin can log. */
@@ -195,7 +237,7 @@ export class LoggingPlugin extends Plugin {
 			resource: resourceSlug,
 			recordId: ids[0],
 			userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
-			ip: ctx.ip,
+			ip: storableIp(ctx.ip),
 			ids,
 		};
 	}
