@@ -1,8 +1,9 @@
-import { Plugin, Panel, ResourceClass, HookContext, MikroOrmAdapter, MediaHookContext } from '@maxal_studio/kratosjs';
+import { Plugin, Panel, ResourceClass, HookContext, MediaHookContext } from '@maxal_studio/kratosjs';
 import { createLogEntity, type ILog } from './entities/Log';
 import type { EntitySchema } from '@mikro-orm/core';
 import { LoggerResource } from './LoggerResource';
 import { Migration20250103000001CreateLogTable } from './migrations/sql/Migration20250103000001CreateLogTable';
+import { Migration20261215000001AddLogIp } from './migrations/sql/Migration20261215000001AddLogIp';
 import en from './lang/en';
 import sq from './lang/sq';
 
@@ -69,6 +70,36 @@ export function redact(value: unknown, depth = 0): unknown {
 	return out;
 }
 
+/** Operations the plugin can log. */
+export type LoggedOperation =
+	| 'create'
+	| 'update'
+	| 'delete'
+	| 'action'
+	| 'error'
+	| 'media'
+	| 'list'
+	| 'listRelated'
+	| 'findById';
+
+export interface LoggingPluginOptions {
+	/**
+	 * What to log. Default: writes (`create`, `update`, `delete`, `action`), `error` and
+	 * `media`. Reads (`list`, `listRelated`, `findById`) add one row per request; opt in only
+	 * when you need an access trail.
+	 */
+	operations?: LoggedOperation[];
+	/**
+	 * Store record values: created/listed records, the from/to of updated fields, action form
+	 * data and results, and the input of failed operations (sensitive fields still
+	 * `[redacted]`). Default `false`: ids, changed field names and the action name only,
+	 * because everyone who can open the Logs can read them.
+	 */
+	logRecordData?: boolean;
+}
+
+const DEFAULT_OPERATIONS: LoggedOperation[] = ['create', 'update', 'delete', 'action', 'error', 'media'];
+
 /**
  * Logging Plugin — records resource operations to the database.
  * Driver-agnostic: builds the Log entity for the active driver and only
@@ -76,12 +107,22 @@ export function redact(value: unknown, depth = 0): unknown {
  */
 export class LoggingPlugin extends Plugin {
 	private logEntity!: EntitySchema<ILog>;
+	private panel!: Panel;
+	private readonly operations: Set<LoggedOperation>;
+	private readonly logRecordData: boolean;
+
+	constructor(options: LoggingPluginOptions = {}) {
+		super();
+		this.operations = new Set(options.operations ?? DEFAULT_OPERATIONS);
+		this.logRecordData = options.logRecordData === true;
+	}
 
 	getName(): string {
 		return 'logging';
 	}
 
 	async register(panel: Panel): Promise<void> {
+		this.panel = panel;
 		const driver = panel.getDriverKind();
 		const Log = createLogEntity(driver);
 		this.logEntity = Log;
@@ -90,7 +131,7 @@ export class LoggingPlugin extends Plugin {
 
 		panel.registerEntities([Log]);
 		if (driver === 'sql') {
-			panel.registerMigrations([Migration20250103000001CreateLogTable]);
+			panel.registerMigrations([Migration20250103000001CreateLogTable, Migration20261215000001AddLogIp]);
 		}
 
 		LoggerResource.entity = Log;
@@ -104,36 +145,59 @@ export class LoggingPlugin extends Plugin {
 
 		// Media uploads/deletes don't flow through resource CRUD, so log them via
 		// the panel's media lifecycle hooks.
-		panel.registerMediaHooks({
-			afterMediaUpload: [async (ctx: MediaHookContext) => this.logMedia(panel, ctx, 'upload')],
-			afterMediaDelete: [async (ctx: MediaHookContext) => this.logMedia(panel, ctx, 'delete')],
-			onMediaError: [async (ctx: MediaHookContext) => this.logMediaError(panel, ctx)],
-		});
+		if (this.operations.has('media')) {
+			panel.registerMediaHooks({
+				afterMediaUpload: [async (ctx: MediaHookContext) => this.logMedia(ctx, 'upload')],
+				afterMediaDelete: [async (ctx: MediaHookContext) => this.logMedia(ctx, 'delete')],
+				onMediaError: [async (ctx: MediaHookContext) => this.logMediaError(ctx)],
+			});
+		}
 	}
 
 	private createLoggingHooks(ResourceClass: ResourceClass) {
 		const resourceSlug = ResourceClass.getSlug();
-		return {
-			afterCreate: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'create')],
-			afterUpdate: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'update')],
-			afterDelete: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'delete')],
-			afterList: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'list')],
-			afterListRelated: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'listRelated')],
-			afterFindById: [async (ctx: HookContext) => this.logOperation(ctx, resourceSlug, 'findById')],
-			afterAction: [async (ctx: HookContext) => this.logAction(ctx, resourceSlug)],
-			onError: [async (ctx: HookContext) => this.logError(ctx, resourceSlug)],
+		const hooks: Record<string, Array<(ctx: HookContext) => Promise<void>>> = {};
+		const on = (operation: LoggedOperation, hook: string, fn: (ctx: HookContext) => Promise<void>) => {
+			if (this.operations.has(operation)) hooks[hook] = [fn];
 		};
+		on('create', 'afterCreate', ctx => this.logOperation(ctx, resourceSlug, 'create'));
+		on('update', 'afterUpdate', ctx => this.logOperation(ctx, resourceSlug, 'update'));
+		on('delete', 'afterDelete', ctx => this.logOperation(ctx, resourceSlug, 'delete'));
+		on('list', 'afterList', ctx => this.logOperation(ctx, resourceSlug, 'list'));
+		on('listRelated', 'afterListRelated', ctx => this.logOperation(ctx, resourceSlug, 'listRelated'));
+		on('findById', 'afterFindById', ctx => this.logOperation(ctx, resourceSlug, 'findById'));
+		on('action', 'afterAction', ctx => this.logAction(ctx, resourceSlug));
+		on('error', 'onError', ctx => this.logError(ctx, resourceSlug));
+		return hooks;
 	}
 
-	private getEm(ctx: HookContext) {
-		return (ctx.adapter as MikroOrmAdapter).getEm();
+	/**
+	 * Write one row through its own fork: flushing the request's EntityManager would also
+	 * flush whatever the request left pending.
+	 */
+	private async write(row: Partial<ILog>): Promise<void> {
+		const em = this.panel.getEm().fork();
+		em.create(this.logEntity, { timestamp: new Date(), ...row } as any);
+		await em.flush();
 	}
 
-	private recordIdFrom(ctx: HookContext): string | undefined {
-		if (ctx.input.ids?.length) return String(ctx.input.ids[0]);
-		const record = ctx.output.records?.[0];
-		if (!record) return undefined;
-		return String(record.id ?? record._id ?? '');
+	private recordIds(ctx: HookContext): string[] {
+		if (ctx.input.ids?.length) return ctx.input.ids.map(id => String(id));
+		return (ctx.output.records ?? [])
+			.map((record: any) => record?.id ?? record?._id)
+			.filter((id: unknown) => id !== undefined && id !== null)
+			.map((id: unknown) => String(id));
+	}
+
+	private common(ctx: HookContext, resourceSlug: string) {
+		const ids = this.recordIds(ctx);
+		return {
+			resource: resourceSlug,
+			recordId: ids[0],
+			userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
+			ip: ctx.ip,
+			ids,
+		};
 	}
 
 	private async logOperation(
@@ -142,16 +206,21 @@ export class LoggingPlugin extends Plugin {
 		operation: 'create' | 'update' | 'delete' | 'list' | 'listRelated' | 'findById',
 	): Promise<void> {
 		try {
-			const em = this.getEm(ctx);
-			em.create(this.logEntity, {
-				resource: resourceSlug,
-				operation,
-				recordId: this.recordIdFrom(ctx),
-				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
-				timestamp: new Date(),
-				data: redact(ctx.output.records),
-			} as any);
-			await em.flush();
+			const { ids, ...row } = this.common(ctx, resourceSlug);
+			const data: Record<string, unknown> = {};
+			if (operation === 'list' || operation === 'listRelated') {
+				data.count = ctx.output.records?.length ?? 0;
+				data.params = redact(ctx.input.params);
+			} else {
+				data.ids = ids;
+			}
+			if (operation === 'update' && ctx.output.changes) {
+				data.fields = Object.keys(ctx.output.changes);
+				if (this.logRecordData) data.changes = redact(ctx.output.changes);
+			} else if (this.logRecordData && operation !== 'delete') {
+				data.records = redact(ctx.output.records);
+			}
+			await this.write({ ...row, operation, data });
 		} catch (error) {
 			console.error('[LoggingPlugin] Failed to log operation:', error);
 		}
@@ -159,20 +228,18 @@ export class LoggingPlugin extends Plugin {
 
 	private async logAction(ctx: HookContext, resourceSlug: string): Promise<void> {
 		try {
-			const em = this.getEm(ctx);
-			em.create(this.logEntity, {
-				resource: resourceSlug,
+			const { ids, ...row } = this.common(ctx, resourceSlug);
+			await this.write({
+				...row,
 				operation: 'action',
-				recordId: this.recordIdFrom(ctx),
-				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
-				timestamp: new Date(),
 				data: {
 					action: ctx.action?.name,
-					formData: redact(ctx.action?.formData),
-					result: redact(ctx.output.action),
+					ids,
+					...(this.logRecordData
+						? { formData: redact(ctx.action?.formData), result: redact(ctx.output.action) }
+						: {}),
 				},
-			} as any);
-			await em.flush();
+			});
 		} catch (error) {
 			console.error('[LoggingPlugin] Failed to log action:', error);
 		}
@@ -180,37 +247,29 @@ export class LoggingPlugin extends Plugin {
 
 	private async logError(ctx: HookContext, resourceSlug: string): Promise<void> {
 		try {
-			const em = this.getEm(ctx);
-			em.create(this.logEntity, {
-				resource: resourceSlug,
+			const { ids, ...row } = this.common(ctx, resourceSlug);
+			await this.write({
+				...row,
 				operation: ctx.operation,
-				recordId: this.recordIdFrom(ctx),
-				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
-				timestamp: new Date(),
 				error: {
 					name: ctx.error?.name || 'Error',
 					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
 					stack: scrubSecrets(ctx.error?.stack),
 				},
-				input: redact(ctx.input),
-			} as any);
-			await em.flush();
+				input: this.logRecordData ? redact(ctx.input) : { ids },
+			});
 		} catch (error) {
 			console.error('[LoggingPlugin] Failed to log error:', error);
 		}
 	}
 
-	private async logMedia(panel: Panel, ctx: MediaHookContext, operation: 'upload' | 'delete'): Promise<void> {
+	private async logMedia(ctx: MediaHookContext, operation: 'upload' | 'delete'): Promise<void> {
 		try {
-			// Media hooks have no ctx.adapter (they aren't entity-scoped); use a
-			// forked EM off the panel. Media routes run inside the request's ORM context.
-			const em = panel.getEm().fork();
-			em.create(this.logEntity, {
+			await this.write({
 				resource: ctx.resourceSlug ?? 'media',
 				operation: `media.${operation}`,
 				recordId: ctx.result?.key ?? ctx.key,
-				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
-				timestamp: new Date(),
+				userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
 				data: {
 					filename: ctx.filename,
 					path: ctx.path,
@@ -220,22 +279,19 @@ export class LoggingPlugin extends Plugin {
 					url: ctx.result?.url,
 					fieldName: ctx.fieldName,
 				},
-			} as any);
-			await em.flush();
+			});
 		} catch (error) {
 			console.error('[LoggingPlugin] Failed to log media:', error);
 		}
 	}
 
-	private async logMediaError(panel: Panel, ctx: MediaHookContext): Promise<void> {
+	private async logMediaError(ctx: MediaHookContext): Promise<void> {
 		try {
-			const em = panel.getEm().fork();
-			em.create(this.logEntity, {
+			await this.write({
 				resource: ctx.resourceSlug ?? 'media',
 				operation: 'media.error',
 				recordId: ctx.result?.key ?? ctx.key,
-				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
-				timestamp: new Date(),
+				userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
 				error: {
 					name: ctx.error?.name || 'Error',
 					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
@@ -247,8 +303,7 @@ export class LoggingPlugin extends Plugin {
 					key: ctx.key,
 					fieldName: ctx.fieldName,
 				},
-			} as any);
-			await em.flush();
+			});
 		} catch (error) {
 			console.error('[LoggingPlugin] Failed to log media error:', error);
 		}

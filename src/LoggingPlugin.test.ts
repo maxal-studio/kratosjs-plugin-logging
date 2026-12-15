@@ -30,6 +30,7 @@ const hookCtx = (extra: Record<string, unknown>) =>
 	({
 		adapter: { getEm: () => em },
 		user: { id: 'u-1' },
+		ip: '203.0.113.7',
 		input: {},
 		output: {},
 		...extra,
@@ -59,13 +60,64 @@ describe('media logging', () => {
 	});
 });
 
-describe('sensitive fields never reach the log table', () => {
+describe('what is logged by default', () => {
+	it('logs writes with ids, the user and the IP, but no record values', async () => {
+		const hooks = resourceHooks.get(Post);
+		await hooks.afterCreate[0](hookCtx({ output: { records: [{ id: 7, title: 'Salary review', salary: 90000 }] } }));
+		expect(logged[0]).toMatchObject({ operation: 'create', recordId: '7', userId: 'u-1', ip: '203.0.113.7' });
+		expect(logged[0].data).toEqual({ ids: ['7'] });
+	});
+
+	it('logs the names of updated fields, not their values', async () => {
+		const hooks = resourceHooks.get(Post);
+		await hooks.afterUpdate[0](
+			hookCtx({
+				input: { ids: ['7'] },
+				output: { records: [{ id: 7 }], changes: { salary: { from: 80000, to: 90000 } } },
+			}),
+		);
+		expect(logged[0].data).toEqual({ ids: ['7'], fields: ['salary'] });
+	});
+
+	it('does not log reads unless asked', async () => {
+		const hooks = resourceHooks.get(Post);
+		expect(hooks.afterList).toBeUndefined();
+		expect(hooks.afterFindById).toBeUndefined();
+
+		logged = [];
+		await new LoggingPlugin({ operations: ['list'] }).register(fakePanel());
+		await resourceHooks.get(Post).afterList[0](hookCtx({ input: { params: { page: 1 } }, output: { records: [{ id: 1 }, { id: 2 }] } }));
+		expect(logged[0].data).toEqual({ count: 2, params: { page: 1 } });
+		expect(resourceHooks.get(Post).afterCreate).toBeUndefined();
+	});
+
+	it('keeps the input of a failed operation out unless logRecordData', async () => {
+		await resourceHooks.get(Post).onError[0](
+			hookCtx({ operation: 'update', error: new Error('boom'), input: { ids: ['3'], data: [{ salary: 1 }] } }),
+		);
+		expect(logged[0].input).toEqual({ ids: ['3'] });
+	});
+});
+
+describe('sensitive fields never reach the log table (logRecordData)', () => {
+	beforeEach(async () => {
+		logged = [];
+		await new LoggingPlugin({ logRecordData: true, operations: ['list', 'error', 'update'] }).register(fakePanel());
+	});
+
+	it('stores update values when asked, redacted', async () => {
+		await resourceHooks.get(Post).afterUpdate[0](
+			hookCtx({ input: { ids: ['1'] }, output: { changes: { password: { from: 'a', to: 'b' }, name: { from: 'x', to: 'y' } } } }),
+		);
+		expect(logged[0].data.changes).toEqual({ password: '[redacted]', name: { from: 'x', to: 'y' } });
+	});
+
 	it('redacts password hashes in logged records', async () => {
 		const hooks = resourceHooks.get(Post);
 		await hooks.afterList[0](
 			hookCtx({ output: { records: [{ id: 1, email: 'a@b.c', password: '$2b$10$hash', profile: { apiToken: 't' } }] } }),
 		);
-		expect(logged[0].data).toEqual([{ id: 1, email: 'a@b.c', password: '[redacted]', profile: { apiToken: '[redacted]' } }]);
+		expect(logged[0].data.records).toEqual([{ id: 1, email: 'a@b.c', password: '[redacted]', profile: { apiToken: '[redacted]' } }]);
 	});
 
 	it('redacts submitted passwords in the input logged with an error', async () => {

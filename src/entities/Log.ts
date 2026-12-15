@@ -7,6 +7,7 @@ export interface ILog {
 	operation: string;
 	recordId?: string;
 	userId?: string;
+	ip?: string;
 	timestamp: Date;
 	data?: unknown;
 	error?: unknown;
@@ -25,6 +26,7 @@ export function createLogEntity(driver: DriverKind): EntitySchema<ILog> {
 			operation: { type: 'string' },
 			recordId: { type: 'string', nullable: true },
 			userId: { type: 'string', nullable: true },
+			ip: { type: 'string', nullable: true },
 			timestamp: { type: 'Date', onCreate: () => new Date() },
 			data: { type: 'json', nullable: true },
 			error: { type: 'json', nullable: true },

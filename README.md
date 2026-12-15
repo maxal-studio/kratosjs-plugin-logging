@@ -34,6 +34,29 @@ Panel.make("admin")
 Operations on the resources registered on the panel are logged automatically — there's
 nothing else to wire up. This is a server-only plugin (no client entry).
 
+## What is logged
+
+By default every create, update, delete, action and error, and media uploads and deletes.
+Each row has the resource, the operation, the record id (all ids in `data.ids`), the user,
+the client IP (`ip`, as `req.ip` resolves it: set `panel.http({ trustProxy })` behind a proxy)
+and the time. Updates record the **names** of the changed fields (`data.fields`).
+
+Record values are **not** stored unless you ask: everyone who can open the Logs can read
+them.
+
+```ts
+new LoggingPlugin({
+  // add reads ('list', 'listRelated', 'findById') for an access trail; one row per request
+  operations: ["create", "update", "delete", "action", "error", "media"],
+  // store created records, the from/to of changed fields, action form data and results,
+  // and the input of failed operations (sensitive fields still [redacted])
+  logRecordData: false,
+});
+```
+
+Rows are written through their own EntityManager fork, so logging never flushes what the
+request left pending.
+
 Media events are logged via the panel's media lifecycle hooks under the operations
 `media.upload`, `media.delete`, and `media.error` (filterable as their own tabs in the
 Logs UI). Each row records the user, the resource the file belongs to (if any), the
@@ -41,7 +64,7 @@ storage key, and file metadata.
 
 ## Sensitive fields
 
-Logged records, action form data and failed inputs are copied with sensitive fields replaced
+With `logRecordData: true`, logged records, changes, action form data and failed inputs are copied with sensitive fields replaced
 by `[redacted]`: any field whose name contains `password`, `passwd`, `secret`, `token`,
 `apikey`, `receipt`, `privatekey`, `authorization`, `cookie`, `credential`, `sessionid`,
 `totp`, `otpcode`, `verificationcode`, `recoverycode`, `backupcode` or `cardnumber`

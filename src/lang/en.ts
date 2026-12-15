@@ -7,6 +7,7 @@ const en = {
 	'field.operation': 'Operation',
 	'field.record_id': 'Record ID',
 	'field.user_id': 'User ID',
+	'field.ip': 'IP address',
 	'field.timestamp': 'Timestamp',
 	'field.data': 'Data',
 	'field.error': 'Error',

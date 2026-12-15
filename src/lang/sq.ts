@@ -7,6 +7,7 @@ const sq = {
 	'field.operation': 'Veprimi',
 	'field.record_id': 'ID e Regjistrimit',
 	'field.user_id': 'ID e Përdoruesit',
+	'field.ip': 'Adresa IP',
 	'field.timestamp': 'Koha',
 	'field.data': 'Të Dhënat',
 	'field.error': 'Gabimi',

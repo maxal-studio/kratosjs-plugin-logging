@@ -39,6 +39,7 @@ export class LoggerResource extends BaseResource {
 			TextInput.make('operation').label(t('logging:field.operation')).readOnly(),
 			TextInput.make('recordId').label(t('logging:field.record_id')).readOnly(),
 			TextInput.make('userId').label(t('logging:field.user_id')).readOnly(),
+			TextInput.make('ip').label(t('logging:field.ip')).readOnly(),
 			TextInput.make('timestamp').label(t('logging:field.timestamp')).readOnly(),
 			Textarea.make('data').label(t('logging:field.data')).readOnly().rows(10),
 			Textarea.make('error').label(t('logging:field.error')).readOnly().rows(5),
@@ -66,6 +67,7 @@ export class LoggerResource extends BaseResource {
 					.sortable(),
 				TextColumn.make('recordId').label(t('logging:field.record_id')).sortable(),
 				TextColumn.make('userId').label(t('logging:field.user_id')).sortable(),
+				TextColumn.make('ip').label(t('logging:field.ip')),
 				TextColumn.make('timestamp').label(t('logging:field.timestamp')).sortable(),
 			])
 			.filters([
