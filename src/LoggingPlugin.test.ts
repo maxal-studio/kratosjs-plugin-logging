@@ -87,3 +87,39 @@ describe('sensitive fields never reach the log table', () => {
 		expect(redact({ when, n: 1, list: [{ pass: 'x' }] })).toEqual({ when, n: 1, list: [{ pass: '[redacted]' }] });
 	});
 });
+
+describe('more sensitive data', () => {
+	it('redacts auth headers, cookies, 2FA codes and payment / identity numbers', () => {
+		const names = [
+			'authorization',
+			'cookie',
+			'set-cookie',
+			'totp',
+			'otpCode',
+			'verificationCode',
+			'recoveryCodes',
+			'backup_codes',
+			'cvv',
+			'cvc',
+			'cardNumber',
+			'iban',
+			'ssn',
+			'jwt',
+			'sessionId',
+			'credentials',
+		];
+		expect(names.filter(name => !isSensitiveField(name))).toEqual([]);
+		expect(['postcode', 'countryCode', 'zipCode', 'productCode', 'session_count', 'description'].some(isSensitiveField)).toBe(false);
+	});
+
+	it('scrubs tokens and passwords out of logged error messages and stacks', async () => {
+		const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJpZCI6MX0.c2lnbmF0dXJl';
+		const error = new Error(`Upstream refused Bearer ${jwt} for mysql://app:s3cret@db/app?password=hunter22`);
+		await resourceHooks.get(Post).onError[0](hookCtx({ error, input: {} }));
+		const text = `${logged[0].error.message}\n${logged[0].error.stack}`;
+		expect(text).not.toContain(jwt);
+		expect(text).not.toContain('s3cret');
+		expect(text).not.toContain('hunter22');
+		expect(logged[0].error.message).toContain('Upstream refused');
+	});
+});

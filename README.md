@@ -43,7 +43,11 @@ storage key, and file metadata.
 
 Logged records, action form data and failed inputs are copied with sensitive fields replaced
 by `[redacted]`: any field whose name contains `password`, `passwd`, `secret`, `token`,
-`apikey`, `receipt` or `privatekey` (ignoring case, `-` and `_`), or is named `pass`, `hash`,
-`otp`, `pin` or `salt`. The helpers are exported as `redact()` and `isSensitiveField()`.
+`apikey`, `receipt`, `privatekey`, `authorization`, `cookie`, `credential`, `sessionid`,
+`totp`, `otpcode`, `verificationcode`, `recoverycode`, `backupcode` or `cardnumber`
+(ignoring case, `-` and `_`), or is named `pass`, `hash`, `otp`, `pin`, `salt`, `cvv`, `cvc`,
+`ssn`, `iban` or `jwt`. Logged error messages and stacks have JWTs, `Bearer`/`Basic`
+credentials, passwords in URLs and `password=`/`token=`-style values replaced too. The
+helpers are exported as `redact()`, `isSensitiveField()` and `scrubSecrets()`.
 Everyone who can open the **Logs** resource can read the rest, so restrict it to the staff who
 need it (for example with the permissions plugin).

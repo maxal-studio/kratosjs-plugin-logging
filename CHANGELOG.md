@@ -12,10 +12,12 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 ### Security
 
 - Sensitive fields are stored as `[redacted]` in logged records, action form data and failed inputs: names containing `password`, `passwd`, `secret`, `token`, `apikey`, `receipt` or `privatekey`, or named `pass`, `hash`, `otp`, `pin` or `salt`. Before, listing users logged their password hashes, and a failed create or update logged the submitted password.
+- Also redacted: names containing `authorization`, `cookie`, `credential`, `sessionid`, `totp`, `otpcode`, `verificationcode`, `recoverycode`, `backupcode` or `cardnumber`, and names `cvv`, `cvc`, `ssn`, `iban`, `jwt`.
+- Logged error messages and stacks (resource and media errors) are scrubbed of JWTs, `Bearer`/`Basic` credentials, passwords in URLs and `password=`/`token=`-style values.
 
 ### Added
 
-- `redact()` and `isSensitiveField()` are exported.
+- `redact()`, `isSensitiveField()` and `scrubSecrets()` are exported.
 - Tests for media logging and redaction.
 
 ### Documentation

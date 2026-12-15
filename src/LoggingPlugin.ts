@@ -6,9 +6,46 @@ import { Migration20250103000001CreateLogTable } from './migrations/sql/Migratio
 import en from './lang/en';
 import sq from './lang/sq';
 
-/** Field names whose values never reach the log table (password hashes, tokens, 2FA secrets). */
-const SENSITIVE_PARTS = ['password', 'passwd', 'secret', 'token', 'apikey', 'receipt', 'privatekey'];
-const SENSITIVE_NAMES = ['pass', 'hash', 'otp', 'pin', 'salt'];
+/**
+ * Field names whose values never reach the log table: passwords and hashes, tokens and
+ * session ids, auth headers and cookies, 2FA codes and secrets, payment and identity numbers.
+ * Matched without case, `-` or `_`: a part anywhere in the name, a name exactly.
+ */
+const SENSITIVE_PARTS = [
+	'password',
+	'passwd',
+	'secret',
+	'token',
+	'apikey',
+	'receipt',
+	'privatekey',
+	'authorization',
+	'cookie',
+	'credential',
+	'sessionid',
+	'totp',
+	'otpcode',
+	'verificationcode',
+	'recoverycode',
+	'backupcode',
+	'cardnumber',
+];
+const SENSITIVE_NAMES = ['pass', 'hash', 'otp', 'pin', 'salt', 'cvv', 'cvc', 'ssn', 'iban', 'jwt'];
+
+/** Secrets that end up inside error text: JWTs, bearer/basic credentials, URL passwords, key=value pairs. */
+const SECRET_PATTERNS: Array<[RegExp, string]> = [
+	[/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]'],
+	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]'],
+	[/(\/\/[^/\s:@]+):[^@\s/]+@/g, '$1:[redacted]@'],
+	[/\b(password|passwd|pwd|secret|token|api_?key|access_token|refresh_token)=([^&\s]+)/gi, '$1=[redacted]'],
+	[/("(?:password|passwd|secret|token|apiKey|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"'],
+];
+
+/** `text` with the secrets error messages commonly carry replaced by '[redacted]'. */
+export function scrubSecrets(text: string | undefined): string | undefined {
+	if (typeof text !== 'string') return text;
+	return SECRET_PATTERNS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+}
 
 export function isSensitiveField(name: string): boolean {
 	const key = name.toLowerCase().replace(/[-_]/g, '');
@@ -152,8 +189,8 @@ export class LoggingPlugin extends Plugin {
 				timestamp: new Date(),
 				error: {
 					name: ctx.error?.name || 'Error',
-					message: ctx.error?.message || 'Unknown error',
-					stack: ctx.error?.stack,
+					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
+					stack: scrubSecrets(ctx.error?.stack),
 				},
 				input: redact(ctx.input),
 			} as any);
@@ -201,8 +238,8 @@ export class LoggingPlugin extends Plugin {
 				timestamp: new Date(),
 				error: {
 					name: ctx.error?.name || 'Error',
-					message: ctx.error?.message || 'Unknown error',
-					stack: ctx.error?.stack,
+					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
+					stack: scrubSecrets(ctx.error?.stack),
 				},
 				data: {
 					operation: ctx.operation,
