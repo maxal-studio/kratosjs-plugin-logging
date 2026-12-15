@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { Panel, consoleLogger, type KratosLogger } from '@maxal_studio/kratosjs';
 import { LoggingPlugin, redact, isSensitiveField } from './LoggingPlugin';
 
 class Post {}
@@ -173,5 +174,31 @@ describe('more sensitive data', () => {
 		expect(text).not.toContain('s3cret');
 		expect(text).not.toContain('hunter22');
 		expect(logged[0].error.message).toContain('Upstream refused');
+	});
+});
+
+describe('a failed write', () => {
+	it("goes to the panel's logger, not the console", async () => {
+		const lines: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+		const capture: KratosLogger = {
+			debug: () => {},
+			info: () => {},
+			warn: () => {},
+			error: (message, fields) => lines.push({ message, fields }),
+		};
+		Panel.make('test').logger(capture);
+		const create = em.create;
+		em.create = () => {
+			throw new Error('log table missing');
+		};
+		try {
+			await mediaHooks.afterMediaDelete[0]({ operation: 'delete', user: { id: 'u-1' }, key: 'k' });
+		} finally {
+			em.create = create;
+			Panel.make('test').logger(consoleLogger);
+		}
+		expect(lines).toHaveLength(1);
+		expect(lines[0].message).toMatch(/LoggingPlugin/);
+		expect((lines[0].fields?.error as Error).message).toBe('log table missing');
 	});
 });

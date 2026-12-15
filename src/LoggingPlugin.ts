@@ -1,4 +1,4 @@
-import { Plugin, Panel, ResourceClass, HookContext, MediaHookContext } from '@maxal_studio/kratosjs';
+import { Plugin, Panel, ResourceClass, HookContext, MediaHookContext, getLogger } from '@maxal_studio/kratosjs';
 import { createLogEntity, type ILog } from './entities/Log';
 import type { EntitySchema } from '@mikro-orm/core';
 import { LoggerResource } from './LoggerResource';
@@ -222,7 +222,7 @@ export class LoggingPlugin extends Plugin {
 			}
 			await this.write({ ...row, operation, data });
 		} catch (error) {
-			console.error('[LoggingPlugin] Failed to log operation:', error);
+			getLogger().error('[LoggingPlugin] Failed to log operation', { error });
 		}
 	}
 
@@ -241,7 +241,7 @@ export class LoggingPlugin extends Plugin {
 				},
 			});
 		} catch (error) {
-			console.error('[LoggingPlugin] Failed to log action:', error);
+			getLogger().error('[LoggingPlugin] Failed to log action', { error });
 		}
 	}
 
@@ -259,7 +259,7 @@ export class LoggingPlugin extends Plugin {
 				input: this.logRecordData ? redact(ctx.input) : { ids },
 			});
 		} catch (error) {
-			console.error('[LoggingPlugin] Failed to log error:', error);
+			getLogger().error('[LoggingPlugin] Failed to log error', { error });
 		}
 	}
 
@@ -281,7 +281,7 @@ export class LoggingPlugin extends Plugin {
 				},
 			});
 		} catch (error) {
-			console.error('[LoggingPlugin] Failed to log media:', error);
+			getLogger().error('[LoggingPlugin] Failed to log media', { error });
 		}
 	}
 
@@ -305,7 +305,7 @@ export class LoggingPlugin extends Plugin {
 				},
 			});
 		} catch (error) {
-			console.error('[LoggingPlugin] Failed to log media error:', error);
+			getLogger().error('[LoggingPlugin] Failed to log media error', { error });
 		}
 	}
 }

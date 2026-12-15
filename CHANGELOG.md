@@ -4,6 +4,10 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### Fixed
+
+- A failed log write is reported through `panel.logger()` instead of `console`.
+
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` to `^4.0.0` together with this plugin.
