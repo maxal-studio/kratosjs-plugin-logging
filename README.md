@@ -13,6 +13,11 @@ and SQL.
 npm install @maxal_studio/kratosjs-plugin-logging
 ```
 
+Version 4 needs `@maxal_studio/kratosjs` `^4.0.0`. For KratosJs 3, install
+`@maxal_studio/kratosjs-plugin-logging@3`. On a SQL driver the plugin's migration creates the
+`logs` table on start; it is written for MySQL and MariaDB, so on PostgreSQL or SQLite start the
+panel with `{ migrate: false, updateSchema: true }`.
+
 ## Register
 
 **Server** (`src/index.ts`):
@@ -33,3 +38,12 @@ Media events are logged via the panel's media lifecycle hooks under the operatio
 `media.upload`, `media.delete`, and `media.error` (filterable as their own tabs in the
 Logs UI). Each row records the user, the resource the file belongs to (if any), the
 storage key, and file metadata.
+
+## Sensitive fields
+
+Logged records, action form data and failed inputs are copied with sensitive fields replaced
+by `[redacted]`: any field whose name contains `password`, `passwd`, `secret`, `token`,
+`apikey`, `receipt` or `privatekey` (ignoring case, `-` and `_`), or is named `pass`, `hash`,
+`otp`, `pin` or `salt`. The helpers are exported as `redact()` and `isSensitiveField()`.
+Everyone who can open the **Logs** resource can read the rest, so restrict it to the staff who
+need it (for example with the permissions plugin).

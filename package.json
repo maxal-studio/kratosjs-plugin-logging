@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-logging",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Operation audit logging for KratosJs panels (MongoDB + SQL)",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",
@@ -13,11 +13,13 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "npm run clean && tsc -p tsconfig.server.json",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test": "vitest run"
   },
   "keywords": [
     "kratosjs",
@@ -26,7 +28,7 @@
   "author": "MaxAl",
   "license": "ISC",
   "peerDependencies": {
-    "@maxal_studio/kratosjs": "^3.0.0",
+    "@maxal_studio/kratosjs": "^4.0.0",
     "@mikro-orm/core": "^7.0.0",
     "@mikro-orm/migrations": "^7.0.0"
   },
@@ -37,7 +39,8 @@
   },
   "devDependencies": {
     "@mikro-orm/migrations": "^7.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
   },
   "repository": {
     "type": "git",

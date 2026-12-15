@@ -6,6 +6,32 @@ import { Migration20250103000001CreateLogTable } from './migrations/sql/Migratio
 import en from './lang/en';
 import sq from './lang/sq';
 
+/** Field names whose values never reach the log table (password hashes, tokens, 2FA secrets). */
+const SENSITIVE_PARTS = ['password', 'passwd', 'secret', 'token', 'apikey', 'receipt', 'privatekey'];
+const SENSITIVE_NAMES = ['pass', 'hash', 'otp', 'pin', 'salt'];
+
+export function isSensitiveField(name: string): boolean {
+	const key = name.toLowerCase().replace(/[-_]/g, '');
+	return SENSITIVE_NAMES.includes(key) || SENSITIVE_PARTS.some(part => key.includes(part));
+}
+
+/**
+ * A copy of `value` with sensitive fields replaced by '[redacted]', at any depth.
+ * Logged records and inputs are readable by everyone who can open the Logs resource.
+ */
+export function redact(value: unknown, depth = 0): unknown {
+	if (value === null || typeof value !== 'object' || depth > 8) return value;
+	if (value instanceof Date) return value;
+	if (Array.isArray(value)) return value.map(item => redact(item, depth + 1));
+	const source = typeof (value as any).toJSON === 'function' ? (value as any).toJSON() : value;
+	if (source === null || typeof source !== 'object') return source;
+	const out: Record<string, unknown> = {};
+	for (const [key, item] of Object.entries(source)) {
+		out[key] = isSensitiveField(key) ? '[redacted]' : redact(item, depth + 1);
+	}
+	return out;
+}
+
 /**
  * Logging Plugin — records resource operations to the database.
  * Driver-agnostic: builds the Log entity for the active driver and only
@@ -86,7 +112,7 @@ export class LoggingPlugin extends Plugin {
 				recordId: this.recordIdFrom(ctx),
 				userId: ctx.user?.id ? String(ctx.user.id) : undefined,
 				timestamp: new Date(),
-				data: ctx.output.records,
+				data: redact(ctx.output.records),
 			} as any);
 			await em.flush();
 		} catch (error) {
@@ -105,8 +131,8 @@ export class LoggingPlugin extends Plugin {
 				timestamp: new Date(),
 				data: {
 					action: ctx.action?.name,
-					formData: ctx.action?.formData,
-					result: ctx.output.action,
+					formData: redact(ctx.action?.formData),
+					result: redact(ctx.output.action),
 				},
 			} as any);
 			await em.flush();
@@ -129,7 +155,7 @@ export class LoggingPlugin extends Plugin {
 					message: ctx.error?.message || 'Unknown error',
 					stack: ctx.error?.stack,
 				},
-				input: ctx.input,
+				input: redact(ctx.input),
 			} as any);
 			await em.flush();
 		} catch (error) {
