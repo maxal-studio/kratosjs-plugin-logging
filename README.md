@@ -87,3 +87,7 @@ and stacks have JWTs, `Bearer`/`Basic` credentials, passwords in URLs,
 helpers are exported as `redact()`, `isSensitiveField()` and `scrubSecrets()`.
 Everyone who can open the **Logs** resource can read the rest, so restrict it to the staff who
 need it (for example with the permissions plugin).
+
+## License
+
+[MIT](./LICENSE)
