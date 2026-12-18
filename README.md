@@ -15,8 +15,7 @@ npm install @maxal_studio/kratosjs-plugin-logging
 
 Version 4 needs `@maxal_studio/kratosjs` `^4.0.0`. For KratosJs 3, install
 `@maxal_studio/kratosjs-plugin-logging@3`. On a SQL driver the plugin's migration creates the
-`logs` table on start; it is written for MySQL and MariaDB, so on PostgreSQL or SQLite start the
-panel with `{ migrate: false, updateSchema: true }`.
+`log` table on start, on MySQL, MariaDB, PostgreSQL or SQLite.
 
 ## Register
 

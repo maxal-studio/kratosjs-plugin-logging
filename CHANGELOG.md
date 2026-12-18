@@ -6,6 +6,9 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 
 ### Fixed
 
+- The migrations run on PostgreSQL and SQLite as well as MySQL and MariaDB (they used MySQL-only
+  SQL; `{ migrate: false, updateSchema: true }` is no longer needed there). Tested on all three.
+
 - A failed log write is reported through `panel.logger()` instead of `console`.
 - A client IP that is not an IP address or is longer than the `ip` column (64 characters) is
   stored as `null`. Before, such a value (from a forged `X-Forwarded-For` with `trustProxy`)
