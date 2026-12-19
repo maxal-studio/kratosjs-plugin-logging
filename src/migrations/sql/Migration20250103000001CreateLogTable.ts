@@ -1,5 +1,5 @@
 import { Migration } from '@mikro-orm/migrations';
-import { sqlDialect } from './dialect';
+import { sqlDialect } from '@maxal_studio/kratosjs';
 
 /**
  * Logging plugin migration — creates the `log` table for operation audit records

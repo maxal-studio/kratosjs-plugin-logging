@@ -12,6 +12,9 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 
 - The migrations run on PostgreSQL and SQLite as well as MySQL and MariaDB (they used MySQL-only
   SQL; `{ migrate: false, updateSchema: true }` is no longer needed there). Tested on all three.
+- The `ip` column migration checks the column before adding it, so it can run again after a
+  run that failed on MySQL (it failed with `Duplicate column name`). It uses core's
+  `sqlSchema()`; the plugin's own `dialect.ts` is gone.
 
 - A failed log write is reported through `panel.logger()` instead of `console`.
 - A client IP that is not an IP address or is longer than the `ip` column (64 characters) is
