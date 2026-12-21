@@ -14,6 +14,7 @@ const en = {
 	'column.status': 'Status',
 	'column.error_message': 'Error Message',
 	'filter.timestamp': 'Timestamp',
+	'tab.auth': 'Sign-in',
 	'tab.error': 'Error',
 	'tab.find_by_id': 'Find By ID',
 	'tab.list': 'List',

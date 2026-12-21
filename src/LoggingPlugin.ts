@@ -1,9 +1,17 @@
-import { Plugin, Panel, ResourceClass, HookContext, MediaHookContext, getLogger } from '@maxal_studio/kratosjs';
+import crypto from 'crypto';
+import {
+	Plugin,
+	Panel,
+	ResourceClass,
+	HookContext,
+	MediaHookContext,
+	getLogger,
+	getRequestContext,
+} from '@maxal_studio/kratosjs';
 import { createLogEntity, type ILog } from './entities/Log';
-import type { EntitySchema } from '@mikro-orm/core';
+import type { EntityManager, EntitySchema } from '@mikro-orm/core';
 import { LoggerResource } from './LoggerResource';
-import { Migration20250103000001CreateLogTable } from './migrations/sql/Migration20250103000001CreateLogTable';
-import { Migration20261215000001AddLogIp } from './migrations/sql/Migration20261215000001AddLogIp';
+import { migrations } from './schema';
 import en from './lang/en';
 import sq from './lang/sq';
 
@@ -54,8 +62,10 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
 	[/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]'],
 	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]'],
 	[/(\/\/[^/\s:@]+):[^@\s/]+@/g, '$1:[redacted]@'],
-	[/\b(password|passwd|pwd|secret|token|api_?key|access_token|refresh_token)=([^&\s]+)/gi, '$1=[redacted]'],
-	[/("(?:password|passwd|secret|token|apiKey|api_key)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"'],
+	// KratosJs 5 personal access tokens (`kjs_<id>_<secret>`)
+	[/\bkjs_[A-Za-z0-9_]+/g, 'kjs_[redacted]'],
+	[/\b(password|passwd|pwd|secret|token|api_?key|access_token|refresh_token|code|payload)=([^&\s]+)/gi, '$1=[redacted]'],
+	[/("(?:password|passwd|secret|token|apiKey|api_key|code|payload)"\s*:\s*)("[^"]*"|\{[^}]*\}|\[[^\]]*\]|[^,}\s]+)/gi, '$1"[redacted]"'],
 	// Unique-constraint errors quote the duplicate value (an API key, an email):
 	// MongoDB `dup key: { apiKey: "…" }`, MySQL `Duplicate entry '…' for key`, PostgreSQL `Key (col)=(…)`
 	[/(dup key: )\{.*\}/g, '$1{ [redacted] }'],
@@ -120,9 +130,61 @@ export type LoggedOperation =
 	| 'action'
 	| 'error'
 	| 'media'
+	| 'auth'
 	| 'list'
 	| 'listRelated'
 	| 'findById';
+
+/**
+ * The auth events logged by default (`'auth'` operation; rows `resource: 'auth'`,
+ * `operation: 'auth.<event>'`): core's, and the 2FA plugin's when it is installed.
+ */
+export const AUTH_EVENTS = [
+	'signed_in',
+	'sign_in_failed',
+	'signed_out',
+	'challenge_passed',
+	'challenge_failed',
+	'session_revoked',
+	'token_created',
+	'token_revoked',
+	'identity_linked',
+	'identity_unlinked',
+	'fresh_auth_passed',
+	'fresh_auth_failed',
+	'password_reset_requested',
+	'password_reset_failed',
+	'password_reset_completed',
+	'email_change_requested',
+	'email_changed',
+	// @maxal_studio/kratosjs-plugin-2fa
+	'two_factor_setup_started',
+	'two_factor_enabled',
+	'two_factor_disabled',
+	'two_factor_recovery_regenerated',
+	'two_factor_recovery_code_used',
+	'two_factor_reset',
+	'two_factor_failed',
+] as const;
+
+/** What an error row keeps of the error. */
+export interface LoggedError {
+	name?: string;
+	code?: string;
+	status?: number;
+	message?: string;
+	stack?: string;
+}
+
+/** What `redactError` gets besides the error. */
+export interface RedactErrorContext {
+	/** The resource slug (`'media'` for a media error without one). */
+	resource: string;
+	/** The operation that failed (`create`, `action`, `media.upload`, …). */
+	operation: string;
+	/** The user, when known. */
+	userId?: string;
+}
 
 export interface LoggingPluginOptions {
 	/**
@@ -138,9 +200,51 @@ export interface LoggingPluginOptions {
 	 * because everyone who can open the Logs can read them.
 	 */
 	logRecordData?: boolean;
+	/**
+	 * Delete rows older than this many days: once at start and every 24 hours (an in-process
+	 * timer), in batches. Default: keep everything. Rows hold IP addresses (personal data):
+	 * set it to what your privacy policy says.
+	 */
+	retentionDays?: number;
+	/**
+	 * More redaction. `fields`: names whose values are always stored as `'[redacted]'`
+	 * (records, changes, action form data, error input), besides the built-in sensitive
+	 * names. `params` (default true): a list's search text and filter values are stored as
+	 * `'[redacted]'` (the filter names are kept); false stores them as typed.
+	 */
+	redact?: { fields?: string[]; params?: boolean };
+	/**
+	 * Names whose values are stored as a keyed hash (`hmac:<16 hex>`, HMAC-SHA256 with a key
+	 * derived from the auth secret): equal values give equal hashes, so rows can be matched
+	 * without the value. Needs `panel.auth({ secret })`; without it they are redacted.
+	 */
+	hashFields?: string[];
+	/**
+	 * What an error row keeps: `'full'` (default): name, code, status, message and stack
+	 * (through `scrubSecrets`); `'code-only'`: name, code and status.
+	 */
+	logErrors?: 'full' | 'code-only';
+	/**
+	 * Decide what an error row keeps (after `logErrors`): return the fields to store, or
+	 * null to store no error details. Values still go through `scrubSecrets`.
+	 */
+	redactError?: (error: any, context: RedactErrorContext) => LoggedError | null;
+	/** The auth events to log when `'auth'` is on. Default: {@link AUTH_EVENTS}. */
+	authEvents?: string[];
 }
 
-const DEFAULT_OPERATIONS: LoggedOperation[] = ['create', 'update', 'delete', 'action', 'error', 'media'];
+const DEFAULT_OPERATIONS: LoggedOperation[] = ['create', 'update', 'delete', 'action', 'error', 'media', 'auth'];
+
+/** Rows a prune deletes per statement. */
+const PRUNE_BATCH = 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Largest JSON a row's `data` or `input` keeps; a bigger value is stored as '[truncated]'. */
+const MAX_VALUE_BYTES = 64 * 1024;
+
+const normalizeName = (name: string) => name.toLowerCase().replace(/[-_]/g, '');
+
+/** The list params that say nothing about the person searching (page, sort, which fields). */
+const PLAIN_PARAMS = new Set(['page', 'perPage', 'sort', 'sortDirection', 'searchFields', 'searchModes', 'skipCount']);
 
 /**
  * Logging Plugin — records resource operations to the database.
@@ -152,11 +256,28 @@ export class LoggingPlugin extends Plugin {
 	private panel!: Panel;
 	private readonly operations: Set<LoggedOperation>;
 	private readonly logRecordData: boolean;
+	private readonly options: LoggingPluginOptions;
+	private readonly redactNames: Set<string>;
+	private readonly hashNames: Set<string>;
+	private readonly hooked = new Set<ResourceClass>();
+	private timer?: ReturnType<typeof setInterval>;
+	private unsubscribe: Array<() => void> = [];
+	private hashKey?: Buffer | null;
 
 	constructor(options: LoggingPluginOptions = {}) {
 		super();
+		this.options = options;
 		this.operations = new Set(options.operations ?? DEFAULT_OPERATIONS);
 		this.logRecordData = options.logRecordData === true;
+		this.redactNames = new Set((options.redact?.fields ?? []).map(normalizeName));
+		this.hashNames = new Set((options.hashFields ?? []).map(normalizeName));
+		const days = options.retentionDays;
+		if (days !== undefined && !(typeof days === 'number' && days > 0 && Number.isFinite(days))) {
+			throw new Error('[LoggingPlugin] retentionDays must be a positive number of days.');
+		}
+		if (options.logErrors !== undefined && options.logErrors !== 'full' && options.logErrors !== 'code-only') {
+			throw new Error("[LoggingPlugin] logErrors must be 'full' or 'code-only'.");
+		}
 	}
 
 	getName(): string {
@@ -173,17 +294,16 @@ export class LoggingPlugin extends Plugin {
 
 		panel.registerEntities([Log]);
 		if (driver === 'sql') {
-			panel.registerMigrations([Migration20250103000001CreateLogTable, Migration20261215000001AddLogIp]);
+			panel.registerMigrations([...migrations]);
 		}
 
 		LoggerResource.entity = Log;
 		panel.registerResource(LoggerResource);
 
-		for (const [_slug, registered] of panel.getResources()) {
-			const ResourceClass = registered.resourceClass;
-			if (ResourceClass === LoggerResource) continue;
-			panel.registerResourceHooks(ResourceClass, this.createLoggingHooks(ResourceClass));
-		}
+		this.hooked.clear();
+		this.hookResources(panel);
+
+		if (this.operations.has('auth')) this.subscribeAuthEvents(panel);
 
 		// Media uploads/deletes don't flow through resource CRUD, so log them via
 		// the panel's media lifecycle hooks.
@@ -194,6 +314,250 @@ export class LoggingPlugin extends Plugin {
 				onMediaError: [async (ctx: MediaHookContext) => this.logMediaError(ctx)],
 			});
 		}
+	}
+
+	/**
+	 * After every plugin registered and the ORM is up: hook the resources plugins listed after
+	 * this one registered, prune old rows and start the daily prune.
+	 */
+	async boot(_em: EntityManager, panel: Panel = this.panel): Promise<void> {
+		this.panel ??= panel;
+		if (this.logEntity) this.hookResources(this.panel);
+		if (this.options.retentionDays !== undefined) {
+			this.stop();
+			const run = () =>
+				this.prune().catch(error => getLogger().error('[LoggingPlugin] Failed to prune old log rows', { error }));
+			void run();
+			this.timer = setInterval(run, DAY_MS);
+			this.timer.unref?.();
+		}
+	}
+
+	/** Stop the daily prune (tests, a panel that stops for good). */
+	stop(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = undefined;
+	}
+
+	/**
+	 * Delete rows older than `retentionDays` (or `olderThan`), `batchSize` at a time.
+	 * Returns how many were deleted.
+	 */
+	async prune(options: { olderThan?: Date; batchSize?: number } = {}): Promise<number> {
+		const days = this.options.retentionDays;
+		const before = options.olderThan ?? (days !== undefined ? new Date(Date.now() - days * DAY_MS) : undefined);
+		if (!before) return 0;
+		const batchSize = Math.max(1, Math.floor(options.batchSize ?? PRUNE_BATCH));
+		let removed = 0;
+		for (;;) {
+			const em = this.panel.getEm().fork();
+			const rows = (await em.find(this.logEntity, { timestamp: { $lt: before } } as any, {
+				fields: ['id'] as any,
+				limit: batchSize,
+				orderBy: { timestamp: 'asc' } as any,
+			})) as ILog[];
+			if (rows.length === 0) break;
+			removed += await em.nativeDelete(this.logEntity, { id: { $in: rows.map(row => row.id) } } as any);
+			if (rows.length < batchSize) break;
+		}
+		return removed;
+	}
+
+	/** Hook every registered resource not hooked yet (each once). */
+	private hookResources(panel: Panel): void {
+		for (const [_slug, registered] of panel.getResources()) {
+			const ResourceClass = registered.resourceClass;
+			if (ResourceClass === LoggerResource || this.hooked.has(ResourceClass)) continue;
+			this.hooked.add(ResourceClass);
+			panel.registerResourceHooks(ResourceClass, this.createLoggingHooks(ResourceClass));
+		}
+	}
+
+	/** Log core's auth events (and the 2FA plugin's): ids only, never secrets (Gamnoid #11). */
+	private subscribeAuthEvents(panel: Panel): void {
+		for (const off of this.unsubscribe) off();
+		this.unsubscribe = [];
+		const auth = panel.getAuthService?.();
+		if (!auth) return;
+		for (const name of this.options.authEvents ?? AUTH_EVENTS) {
+			this.unsubscribe.push(auth.on(name as any, (event: any) => this.logAuthEvent(name, event)));
+		}
+	}
+
+	/**
+	 * One row per auth event: `userId` is who acted (`actorId`, else the user), `recordId`
+	 * the user it is about. A refused sign-in for an unknown user carries a keyed hash of the
+	 * address typed (`identifier`), never the address.
+	 */
+	private async logAuthEvent(name: string, event: Record<string, unknown>): Promise<void> {
+		try {
+			const { ip, userId, actorId, tokenId, ...rest } = (event ?? {}) as Record<string, any>;
+			const subject = userId !== undefined && userId !== null ? String(userId) : undefined;
+			const actor = actorId !== undefined && actorId !== null ? String(actorId) : subject;
+			// A token's id is its public part (the secret is never in an event): kept as is
+			const data: Record<string, unknown> = {
+				...(this.redactValue(rest) as Record<string, unknown>),
+				...(tokenId !== undefined && tokenId !== null ? { tokenId: String(tokenId) } : {}),
+			};
+			if (subject !== undefined && actor !== subject) {
+				data.subjectId = subject;
+				data.actorId = actor;
+			}
+			if (name === 'sign_in_failed') {
+				const identifier = this.identifierHash();
+				if (identifier) data.identifier = identifier;
+			}
+			await this.write({
+				resource: 'auth',
+				operation: `auth.${name}`,
+				recordId: subject ?? (tokenId !== undefined && tokenId !== null ? String(tokenId) : undefined),
+				userId: actor,
+				ip: storableIp(ip),
+				data: this.capped(data),
+			});
+		} catch (error) {
+			getLogger().error('[LoggingPlugin] Failed to log auth event', { error });
+		}
+	}
+
+	/** A keyed hash of the address the request signed in with (the request's own body). */
+	private identifierHash(): string | undefined {
+		const body = (getRequestContext()?.request?.body ?? {}) as Record<string, unknown>;
+		const value = [body.email, body.username, body.identifier].find(v => typeof v === 'string' && v !== '');
+		if (typeof value !== 'string') return undefined;
+		const key = this.keyFor('logging:identifier');
+		if (!key) return undefined;
+		return crypto.createHmac('sha256', key).update(value.trim().toLowerCase()).digest('hex').slice(0, 32);
+	}
+
+	/** A key derived from the auth secret, or null without one. */
+	private keyFor(purpose: string): Buffer | null {
+		try {
+			return this.panel.deriveKey(purpose);
+		} catch {
+			return null;
+		}
+	}
+
+	/** `hmac:<16 hex>` of a value (hashFields). */
+	private hashValue(value: unknown): string {
+		if (this.hashKey === undefined) this.hashKey = this.keyFor('logging:hash-fields');
+		if (!this.hashKey) return '[redacted]';
+		const text = typeof value === 'string' ? value.trim().toLowerCase() : JSON.stringify(value);
+		return `hmac:${crypto.createHmac('sha256', this.hashKey).update(text).digest('hex').slice(0, 16)}`;
+	}
+
+	/** `redact()` plus the app's `redact.fields` and `hashFields`. */
+	private redactValue(value: unknown, depth = 0): unknown {
+		if (value === null || typeof value !== 'object') return value;
+		if (value instanceof Date) return value;
+		if (depth > MAX_REDACT_DEPTH) return '[truncated]';
+		if (Array.isArray(value)) return value.map(item => this.redactValue(item, depth + 1));
+		const source = typeof (value as any).toJSON === 'function' ? (value as any).toJSON() : value;
+		if (source === null || typeof source !== 'object') return source;
+		const out: Record<string, unknown> = {};
+		for (const [key, item] of Object.entries(source)) {
+			const name = normalizeName(key);
+			if (isSensitiveField(key) || this.redactNames.has(name)) out[key] = '[redacted]';
+			else if (this.hashNames.has(name)) out[key] = item === null || item === undefined ? item : this.hashField(item);
+			else out[key] = this.redactValue(item, depth + 1);
+		}
+		return out;
+	}
+
+	/** A hashed field: an update's `{ from, to }` hashes both values. */
+	private hashField(value: unknown): unknown {
+		if (value && typeof value === 'object' && !Array.isArray(value) && ('from' in value || 'to' in value)) {
+			const change = value as { from?: unknown; to?: unknown };
+			return {
+				from: change.from === null || change.from === undefined ? change.from : this.hashValue(change.from),
+				to: change.to === null || change.to === undefined ? change.to : this.hashValue(change.to),
+			};
+		}
+		return this.hashValue(value);
+	}
+
+	/** A list's params: search text and filter values out unless `redact.params: false`. */
+	private listParams(params: unknown): unknown {
+		if (!params || typeof params !== 'object') return params;
+		if (this.options.redact?.params === false) return this.redactValue(params);
+		const out: Record<string, unknown> = {};
+		for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+			if (key === 'scope' || value === undefined) continue;
+			if (PLAIN_PARAMS.has(key)) out[key] = value;
+			else if ((key === 'filters' || key === 'queryBuilders') && value && typeof value === 'object') {
+				out[key] = Object.fromEntries(Object.keys(value).map(name => [name, '[redacted]']));
+			} else if (key === 'search') out[key] = value === '' ? value : '[redacted]';
+		}
+		return out;
+	}
+
+	/** A value too big for a log row is stored as '[truncated]'. */
+	private capped<T>(value: T): T | string {
+		try {
+			return Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8') > MAX_VALUE_BYTES ? '[truncated]' : value;
+		} catch {
+			return '[truncated]';
+		}
+	}
+
+	/**
+	 * An action's result as stored with `logRecordData`: a file to download keeps its name,
+	 * type and size, never its body.
+	 */
+	private actionResult(result: any): unknown {
+		if (!result || typeof result !== 'object') return this.redactValue(result);
+		const { download, ...rest } = result;
+		const out = this.redactValue(rest) as Record<string, unknown>;
+		if (download && typeof download === 'object') {
+			const body = (download as any).body;
+			const bytes =
+				typeof body === 'string'
+					? Buffer.byteLength(body, 'utf8')
+					: body && typeof body.length === 'number'
+						? body.length
+						: body && typeof body.byteLength === 'number'
+							? body.byteLength
+							: undefined;
+			out.download = {
+				...(typeof download.filename === 'string' ? { filename: download.filename } : {}),
+				...(typeof download.contentType === 'string' ? { contentType: download.contentType } : {}),
+				...(bytes !== undefined ? { bytes } : {}),
+			};
+		}
+		return out;
+	}
+
+	/** What an error row keeps (logErrors, then redactError, then scrubSecrets). */
+	private errorDetails(error: any, context: RedactErrorContext): LoggedError | null {
+		const base: LoggedError = {
+			name: error?.name || 'Error',
+			...(typeof error?.code === 'string' || typeof error?.code === 'number' ? { code: String(error.code) } : {}),
+			...(typeof error?.status === 'number'
+				? { status: error.status }
+				: typeof error?.statusCode === 'number'
+					? { status: error.statusCode }
+					: {}),
+		};
+		let details: LoggedError | null =
+			this.options.logErrors === 'code-only'
+				? base
+				: { ...base, message: scrubSecrets(error?.message) || 'Unknown error', stack: scrubSecrets(error?.stack) };
+		if (this.options.redactError) {
+			try {
+				details = this.options.redactError(error, context);
+			} catch (failure) {
+				getLogger().error('[LoggingPlugin] redactError failed: storing the code only', { error: failure });
+				details = base;
+			}
+		}
+		if (!details) return null;
+		const out: LoggedError = {};
+		for (const [key, value] of Object.entries(details)) {
+			if (value === undefined) continue;
+			(out as any)[key] = typeof value === 'string' ? scrubSecrets(value) : value;
+		}
+		return out;
 	}
 
 	private createLoggingHooks(ResourceClass: ResourceClass) {
@@ -252,15 +616,15 @@ export class LoggingPlugin extends Plugin {
 			const data: Record<string, unknown> = {};
 			if (operation === 'list' || operation === 'listRelated') {
 				data.count = ctx.output.records?.length ?? 0;
-				data.params = redact(ctx.input.params);
+				data.params = this.listParams(ctx.input.params);
 			} else {
 				data.ids = ids;
 			}
 			if (operation === 'update' && ctx.output.changes) {
 				data.fields = Object.keys(ctx.output.changes);
-				if (this.logRecordData) data.changes = redact(ctx.output.changes);
+				if (this.logRecordData) data.changes = this.capped(this.redactValue(ctx.output.changes));
 			} else if (this.logRecordData && operation !== 'delete') {
-				data.records = redact(ctx.output.records);
+				data.records = this.capped(this.redactValue(ctx.output.records));
 			}
 			await this.write({ ...row, operation, data });
 		} catch (error) {
@@ -278,7 +642,10 @@ export class LoggingPlugin extends Plugin {
 					action: ctx.action?.name,
 					ids,
 					...(this.logRecordData
-						? { formData: redact(ctx.action?.formData), result: redact(ctx.output.action) }
+						? {
+								formData: this.capped(this.redactValue(ctx.action?.formData)),
+								result: this.capped(this.actionResult(ctx.output.action)),
+							}
 						: {}),
 				},
 			});
@@ -290,15 +657,13 @@ export class LoggingPlugin extends Plugin {
 	private async logError(ctx: HookContext, resourceSlug: string): Promise<void> {
 		try {
 			const { ids, ...row } = this.common(ctx, resourceSlug);
+			// One operation for every failure (the Error tab); the failed one is in data
 			await this.write({
 				...row,
-				operation: ctx.operation,
-				error: {
-					name: ctx.error?.name || 'Error',
-					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
-					stack: scrubSecrets(ctx.error?.stack),
-				},
-				input: this.logRecordData ? redact(ctx.input) : { ids },
+				operation: 'error',
+				data: { operation: ctx.operation, ...(ctx.action?.name ? { action: ctx.action.name } : {}) },
+				error: this.errorDetails(ctx.error, { resource: resourceSlug, operation: ctx.operation, userId: row.userId }),
+				input: this.logRecordData ? this.capped(this.redactValue(ctx.input)) : { ids },
 			});
 		} catch (error) {
 			getLogger().error('[LoggingPlugin] Failed to log error', { error });
@@ -334,11 +699,11 @@ export class LoggingPlugin extends Plugin {
 				operation: 'media.error',
 				recordId: ctx.result?.key ?? ctx.key,
 				userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
-				error: {
-					name: ctx.error?.name || 'Error',
-					message: scrubSecrets(ctx.error?.message) || 'Unknown error',
-					stack: scrubSecrets(ctx.error?.stack),
-				},
+				error: this.errorDetails(ctx.error, {
+					resource: ctx.resourceSlug ?? 'media',
+					operation: `media.${ctx.operation}`,
+					userId: ctx.user?.id !== undefined && ctx.user?.id !== null ? String(ctx.user.id) : undefined,
+				}),
 				data: {
 					operation: ctx.operation,
 					filename: ctx.filename,

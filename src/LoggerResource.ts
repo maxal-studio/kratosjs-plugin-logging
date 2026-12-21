@@ -17,6 +17,8 @@ export class LoggerResource extends BaseResource {
 	// Assigned by LoggingPlugin.register() — the Log entity is built per driver
 	static entity: any;
 	static icon = 'FileText';
+	/** The log is append-only: no create, edit or delete from the panel (core's readOnly). */
+	static readOnly = true;
 	static canCreate = false;
 	static canEdit = false;
 	static canDelete = false;
@@ -75,6 +77,12 @@ export class LoggerResource extends BaseResource {
 			])
 			.defaultSort('timestamp', 'desc')
 			.tabs([
+				{
+					key: 'auth',
+					label: t('logging:tab.auth'),
+					icon: 'KeyRound',
+					queryBuilder: [equalsRule('resource', 'auth', 'text')],
+				},
 				{
 					key: 'error',
 					label: t('logging:tab.error'),

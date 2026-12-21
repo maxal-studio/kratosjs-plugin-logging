@@ -1,5 +1,47 @@
 # Changelog
 
+## 5.0.0
+
+For KratosJs 5 (`@maxal_studio/kratosjs` `^5.0.0`). For KratosJs 4, stay on `4.x`.
+
+### Action needed
+
+- Upgrade `@maxal_studio/kratosjs` to `^5.0.0` together with this plugin.
+- Run the migrations (SQL): `Migration20261221000001AddLogTimestampIndex` adds an index on
+  `log.timestamp` (the entity also declares `resource, timestamp` and `operation, timestamp`
+  indexes, which MongoDB gets from the entity). (Gamnoid #46)
+- **Auth events are logged by default** (`'auth'` in `operations`): sign-ins, refused sign-ins,
+  sign-outs, 2FA steps, fresh-auth confirmations, revoked sessions, tokens and linked
+  accounts, as `resource: 'auth'` rows. Pass `operations` without `'auth'` to keep 4.x's set.
+  (Gamnoid #11)
+- **Error rows use the operation `error`**; the failed operation is in `data.operation` (they
+  used the failed operation's name, so `operation = 'create'` also matched failures). Update
+  queries and dashboards that read error rows. (Gamnoid #47)
+- **List params are redacted by default**: a list's search text and filter values are stored
+  as `[redacted]` (only with `'list'` in `operations`). `redact: { params: false }` keeps them.
+- **No file bodies in action results.** With `logRecordData`, an action's `result.download` is
+  stored as `{ filename, contentType, bytes }` (it stored the whole body, up to 10 MB), and any
+  stored value over 64 KB becomes `[truncated]`.
+- Log rows are personal data (user ids, IP addresses, user agents): set `retentionDays`. Rows
+  are kept forever otherwise, as before. (Gamnoid #21)
+
+### Added
+
+- `retentionDays`: rows older than that are deleted at start and every 24 hours, 1000 per
+  statement; `plugin.prune()` and `plugin.stop()`. (Gamnoid #21)
+- `redact: { fields, params }` and `hashFields` (keyed hash, `hmac:<16 hex>`). (Gamnoid #21)
+- `logErrors: 'full' | 'code-only'` and `redactError(error, context)`. (Gamnoid #47)
+- `entities(driver)` and `migrations` exports. (Gamnoid #33)
+- A **Sign-in** tab in the Logs; `AUTH_EVENTS` export and `authEvents` option.
+
+### Fixed
+
+- Resources registered by plugins listed after this one are logged (they were skipped).
+- The Logs resource is read-only (`static readOnly`): no create, edit or delete through the
+  API.
+- `scrubSecrets` also replaces KratosJs tokens (`kjs_…`) and `code=`/`payload=` values, and the
+  JSON keys `code` and `payload` with an object or array value.
+
 ## 4.0.0
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.

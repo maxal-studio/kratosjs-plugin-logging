@@ -17,6 +17,7 @@ const sq = {
 
 	'filter.timestamp': 'Koha',
 
+	'tab.auth': 'Hyrja',
 	'tab.error': 'Gabimi',
 	'tab.find_by_id': 'Gjej sipas ID-së',
 	'tab.list': 'Lista',

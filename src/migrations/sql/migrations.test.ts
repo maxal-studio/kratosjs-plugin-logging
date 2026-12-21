@@ -6,14 +6,13 @@ import { SqliteDriver } from '@mikro-orm/sqlite';
 import { describe, expect, it } from 'vitest';
 import { createLogEntity } from '../../entities/Log';
 import { Migration20250103000001CreateLogTable } from './Migration20250103000001CreateLogTable';
-import { Migration20261215000001AddLogIp } from './Migration20261215000001AddLogIp';
+import { migrations } from '../../schema';
 
 /**
  * The plugin's migrations on every SQL database it supports: up, a row written and read
  * back through the plugin's entity (the table matches it), then down. SQLite always runs;
  * set TEST_POSTGRES_URL / TEST_MYSQL_URL to run PostgreSQL and MySQL too.
  */
-const migrations = [Migration20250103000001CreateLogTable, Migration20261215000001AddLogIp];
 
 const databases = [
 	{ name: 'sqlite', options: { driver: SqliteDriver, dbName: ':memory:' } },
@@ -68,6 +67,9 @@ describe.each(databases)('migrations on $name', ({ name, options }) => {
 		});
 		try {
 			await orm.migrator.up();
+			// The entity's indexes are the migrations' (Gamnoid #46): no index to add or drop
+			const diff = await orm.schema.getUpdateSchemaSQL({ wrap: false });
+			expect(diff).not.toMatch(/index/i);
 			const em = orm.em.fork();
 			em.create(Entity as any, { resource: 'posts', operation: 'create', recordId: '1', userId: '7', ip: '10.0.0.1', data: { changed: ['title'] } });
 			await em.flush();
