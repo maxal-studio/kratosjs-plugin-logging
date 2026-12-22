@@ -40,7 +40,12 @@ For KratosJs 5 (`@maxal_studio/kratosjs` `^5.0.0`). For KratosJs 4, stay on `4.x
 - The Logs resource is read-only (`static readOnly`): no create, edit or delete through the
   API.
 - `scrubSecrets` also replaces KratosJs tokens (`kjs_…`) and `code=`/`payload=` values, and the
-  JSON keys `code` and `payload` with an object or array value.
+  JSON keys `code` and `payload` with an object or array value; and names ending in a secret
+  word (`client_secret=`, `id_token=`, `"accessToken":`, `"userPassword":`), which it missed.
+- A prune whose delete removes nothing (another instance deleted the batch first) ends instead
+  of reading the same rows forever.
+- Auth event rows keep their token counts (`session_revoked`'s `tokens`, `two_factor_reset`'s
+  `tokensRevoked`); the redaction stored them as `[redacted]`.
 
 ## 4.0.0
 

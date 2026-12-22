@@ -64,8 +64,12 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
 	[/(\/\/[^/\s:@]+):[^@\s/]+@/g, '$1:[redacted]@'],
 	// KratosJs 5 personal access tokens (`kjs_<id>_<secret>`)
 	[/\bkjs_[A-Za-z0-9_]+/g, 'kjs_[redacted]'],
-	[/\b(password|passwd|pwd|secret|token|api_?key|access_token|refresh_token|code|payload)=([^&\s]+)/gi, '$1=[redacted]'],
-	[/("(?:password|passwd|secret|token|apiKey|api_key|code|payload)"\s*:\s*)("[^"]*"|\{[^}]*\}|\[[^\]]*\]|[^,}\s]+)/gi, '$1"[redacted]"'],
+	// Names that are or end in a secret word (`client_secret`, `id_token`, `accessToken`, `userPassword`)
+	[/\b([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api_?key)|code|payload)=([^&\s]+)/gi, '$1=[redacted]'],
+	[
+		/("(?:[A-Za-z0-9_]*(?:password|passwd|secret|token|apiKey|api_key)|code|payload)"\s*:\s*)("[^"]*"|\{[^}]*\}|\[[^\]]*\]|[^,}\s]+)/gi,
+		'$1"[redacted]"',
+	],
 	// Unique-constraint errors quote the duplicate value (an API key, an email):
 	// MongoDB `dup key: { apiKey: "…" }`, MySQL `Duplicate entry '…' for key`, PostgreSQL `Key (col)=(…)`
 	[/(dup key: )\{.*\}/g, '$1{ [redacted] }'],
@@ -357,8 +361,11 @@ export class LoggingPlugin extends Plugin {
 				orderBy: { timestamp: 'asc' } as any,
 			})) as ILog[];
 			if (rows.length === 0) break;
-			removed += await em.nativeDelete(this.logEntity, { id: { $in: rows.map(row => row.id) } } as any);
-			if (rows.length < batchSize) break;
+			const deleted = await em.nativeDelete(this.logEntity, { id: { $in: rows.map(row => row.id) } } as any);
+			removed += deleted;
+			// Nothing deleted (another instance got there first, or the ids don't match): the same
+			// rows would come back forever
+			if (deleted === 0 || rows.length < batchSize) break;
 		}
 		return removed;
 	}
@@ -395,8 +402,14 @@ export class LoggingPlugin extends Plugin {
 			const subject = userId !== undefined && userId !== null ? String(userId) : undefined;
 			const actor = actorId !== undefined && actorId !== null ? String(actorId) : subject;
 			// A token's id is its public part (the secret is never in an event): kept as is
+			// Counts of tokens (`tokens`, `tokensRevoked`) are kept, though their names say "token":
+			// a number is never a token. Any other sensitive name stays redacted (a numeric PIN).
+			const counts = Object.fromEntries(
+				Object.entries(rest).filter(([key, value]) => typeof value === 'number' && /tokens/i.test(key)),
+			);
 			const data: Record<string, unknown> = {
 				...(this.redactValue(rest) as Record<string, unknown>),
+				...counts,
 				...(tokenId !== undefined && tokenId !== null ? { tokenId: String(tokenId) } : {}),
 			};
 			if (subject !== undefined && actor !== subject) {

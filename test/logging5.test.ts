@@ -268,6 +268,81 @@ describe('the Log entity, migrations and exports (Gamnoid #46, #33)', () => {
 	});
 });
 
+describe('review: the Logs over HTTP, prune, event counts, error text', () => {
+	let app: TestPanel;
+	let userId: number;
+
+	beforeAll(async () => {
+		app = await startPanel({ plugin: { retentionDays: 30 } });
+		userId = await app.user('ro@example.com', 'ro-password-123');
+	});
+	afterAll(() => app.close());
+
+	it('no route writes a log row: create, update, bulk delete, actions, media, relations', async () => {
+		const client = await app.as(userId);
+		await client.post('/posts', { title: 'x' });
+		const before = await app.logs();
+		const id = String(before[0].id);
+		const statuses = {
+			create: (await client.post('/logs', { resource: 'forged', operation: 'create' })).status,
+			update: (await client.post(`/logs/update/${id}`, { resource: 'forged' })).status,
+			bulkDelete: (await client.post('/logs/bulk-delete', { ids: [id] })).status,
+			action: (await client.post('/logs/actions', { action: 'delete', data: { recordIds: [id] } })).status,
+			media: (await client.post('/logs/media/delete', { key: 'x' })).status,
+			relation: (await client.post(`/logs/${id}/relations/anything`, {})).status,
+		};
+		for (const [route, status] of Object.entries(statuses)) {
+			expect([route, status >= 400 && status < 500]).toEqual([route, true]);
+		}
+		expect(await app.logs()).toEqual(before);
+		// Reading stays possible
+		expect((await client.post('/logs/list', {})).status).toBe(200);
+	});
+
+	it('a prune whose delete removes nothing stops instead of looping', async () => {
+		const em = app.panel.getEm().fork();
+		const Log = em.getMetadata().get('Log').class as any;
+		em.create(Log, { resource: 'posts', operation: 'create', timestamp: new Date(Date.now() - 40 * 86_400_000) });
+		em.create(Log, { resource: 'posts', operation: 'create', timestamp: new Date(Date.now() - 40 * 86_400_000) });
+		await em.flush();
+		const proto = Object.getPrototypeOf(app.panel.getEm());
+		const spy = vi.spyOn(proto, 'nativeDelete').mockResolvedValue(0 as never);
+		try {
+			expect(await app.plugin.prune({ batchSize: 1 })).toBe(0);
+			expect(spy).toHaveBeenCalledTimes(1);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(await app.plugin.prune({ batchSize: 1 })).toBe(2);
+	}, 3000);
+
+	it('keeps the counts of an auth event (session_revoked tokens), redacting only secrets', async () => {
+		await app.panel.auth().revokeSessions({ id: userId });
+		const row = (await app.logs({ operation: 'auth.session_revoked' })).at(-1);
+		expect(typeof row.data.sessions).toBe('number');
+		expect(typeof row.data.tokens).toBe('number');
+		await app.panel.auth().events.emit('two_factor_reset' as any, {
+			userSource: 'default',
+			userId: '7',
+			factor: 'totp',
+			sessionsRevoked: 2,
+			tokensRevoked: 1,
+			secretToken: 'kjs_abc_def',
+			pin: 1234,
+		});
+		const reset = (await app.logs({ operation: 'auth.two_factor_reset' })).at(-1);
+		expect(reset.data).toMatchObject({ sessionsRevoked: 2, tokensRevoked: 1, secretToken: '[redacted]', pin: '[redacted]' });
+	});
+
+	it('scrubs compound secret names out of error text (client_secret, id_token, accessToken)', () => {
+		const text = scrubSecrets(
+			'POST /token failed: client_secret=s3cr3t&id_token=abc.def&grant_type=x {"client_secret":"s3cr3t","accessToken":"tok1","userPassword":"pw1"}',
+		)!;
+		for (const secret of ['s3cr3t', 'abc.def', 'tok1', 'pw1']) expect(text).not.toContain(secret);
+		expect(text).toContain('grant_type=x');
+	});
+});
+
 describe('resources registered after the plugin are logged too', () => {
 	let app: TestPanel;
 	let userId: number;

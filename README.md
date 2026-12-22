@@ -77,7 +77,8 @@ values, and the user agent of media uploads. Set `retentionDays` to what your pr
 says, restrict the Logs resource to the staff who need it, and list the fields to redact or
 hash. The prune runs in the process (a timer, `unref`'d), deletes 1000 rows per statement, and
 can be run by hand: `await plugin.prune()` (`{ olderThan, batchSize }`). `plugin.stop()` stops
-the timer.
+the timer. Start does not wait for it. Every instance of the app prunes: they delete the same old
+rows, which is harmless (a batch another instance deleted first ends that run).
 
 Rows are written through their own EntityManager fork, outside the request's unit of work
 and transaction: logging never flushes what the request left pending, and a row stays
@@ -104,8 +105,9 @@ Core's auth events (and the 2FA plugin's) are rows with `resource: 'auth'` and
 reset and email change events, and `two_factor_*`. `userId` is who acted, `recordId` the user
 the event is about (both in `data` as `actorId` and `subjectId` when they differ: an admin's
 2FA reset), `ip` the client's. `data` is the event's payload: guard, method, reason codes, token
-ids; never a password, a code, a token or a secret. A refused sign-in stores the reason
-(`invalid_credentials`, `locked`, …) and `identifier`, an HMAC of the address typed (with a key
+ids, counts (`sessions`, `tokens`); never a password, a code, a token or a secret (the payload
+goes through the same redaction as records). A refused sign-in stores the reason
+(`invalid_credentials`, `rate_limited`, …) and `identifier`, an HMAC of the address typed (with a key
 derived from the auth secret): attempts on one address can be grouped without storing it.
 `authEvents: [...]` picks the events; leave `'auth'` out of `operations` to log none.
 
@@ -130,7 +132,8 @@ is named `pass`, `hash` or `salt`, or ends in `otp`, `pin`, `cvv`, `cvc`, `ssn`,
 `jwt`, plus the names in `redact.fields` (`hashFields` are stored as `hmac:<16 hex>`). Objects
 nested deeper than 8 levels are stored as `[truncated]`. Logged error messages
 and stacks have JWTs, `Bearer`/`Basic` credentials, KratosJs tokens (`kjs_…`), passwords in
-URLs, `password=`/`token=`/`code=`/`payload=`-style values (and the same JSON keys) and the
+URLs, `password=`/`token=`/`code=`/`payload=`-style values (also names ending in a secret word:
+`client_secret=`, `id_token=`, `"accessToken":`; and the same JSON keys) and the
 duplicate value of unique-constraint errors
 (MongoDB `dup key`, MySQL `Duplicate entry`, PostgreSQL `Key (…)=(…)`) replaced too. The
 helpers are exported as `redact()`, `isSensitiveField()` and `scrubSecrets()`.
