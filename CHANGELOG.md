@@ -1,5 +1,24 @@
 # Changelog
 
+## 5.1.0
+
+No action needed. Works with KratosJs `^5.0.0`; masked fields need 5.4.
+
+### Added
+
+- **`'reveal'` in `operations`**: with KratosJs 5.4 masked fields (`static maskedFields`), one row for every look at a
+  masked value: who, which field of which record, from which address. Never the value. It is written before the value is
+  shown, and when it can't be written the value is not shown. Not on by default; KratosJs refuses to start with a field
+  that can be revealed and nothing that records it, and this is one way to record it. New **Reveal** tab in the Logs.
+
+- **Connected apps** (`auth({ oauthServer })` of KratosJs 5.4): `auth.oauth_authorized`, `auth.oauth_denied` and
+  `auth.oauth_grant_revoked`, whose `reason` tells a user who disconnected an app from a stolen token that was used twice.
+
+### Changed
+
+- With `logRecordData`, the values of masked fields are stored as `[redacted]`, in every row. List a field in
+  `hashFields` to store its keyed hash instead.
+
 ## 5.0.0
 
 For KratosJs 5 (`@maxal_studio/kratosjs` `^5.0.0`). For KratosJs 4, stay on `4.x`.

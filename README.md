@@ -52,7 +52,8 @@ them.
 
 ```ts
 new LoggingPlugin({
-  // add reads ('list', 'listRelated', 'findById') for an access trail; one row per request
+  // add reads ('list', 'listRelated', 'findById') for an access trail; one row per request.
+  // add 'reveal' to log every look at a masked field (KratosJs 5.4)
   operations: ["create", "update", "delete", "action", "error", "media", "auth"],
   // store created records, the from/to of changed fields, action form data and results,
   // and the input of failed operations (sensitive fields still [redacted])
@@ -96,13 +97,26 @@ Failures are rows with the operation **`error`** (one Error tab), `data: { opera
 (the operation that failed), `error` (see `logErrors`; messages and stacks through
 `scrubSecrets`) and `{ ids }` in `input` (the redacted request input with `logRecordData`).
 
+### Masked fields
+
+KratosJs 5.4 can mask fields (`static maskedFields = { email: mask.email({ reveal: true }) }`). With `'reveal'` in
+`operations`, every look at a value is a row with the operation **`reveal`** (the **Reveal** tab): `userId`, `recordId`, `ip`
+and `data: { field, ids }`, never the value. The row is written first: when that fails, the value is not shown.
+
+```ts
+new LoggingPlugin({ operations: ["create", "update", "delete", "action", "error", "media", "auth", "reveal"] });
+```
+
+With `logRecordData`, masked fields are stored as `[redacted]` in every row (or as a hash, when listed in `hashFields`).
+
 ### Auth events
 
 Core's auth events (and the 2FA plugin's) are rows with `resource: 'auth'` and
 `operation: 'auth.<event>'` (the **Sign-in** tab): `signed_in`, `sign_in_failed`, `signed_out`,
 `challenge_passed`, `challenge_failed`, `session_revoked`, `token_created`, `token_revoked`,
 `identity_linked`, `identity_unlinked`, `fresh_auth_passed`, `fresh_auth_failed`, the password
-reset and email change events, and `two_factor_*`. `userId` is who acted, `recordId` the user
+reset and email change events, `oauth_authorized`, `oauth_denied` and `oauth_grant_revoked` (your own
+apps signing in through the site, KratosJs 5.4), and `two_factor_*`. `userId` is who acted, `recordId` the user
 the event is about (both in `data` as `actorId` and `subjectId` when they differ: an admin's
 2FA reset), `ip` the client's. `data` is the event's payload: guard, method, reason codes, token
 ids, counts (`sessions`, `tokens`); never a password, a code, a token or a secret (the payload

@@ -114,6 +114,12 @@ export class LoggerResource extends BaseResource {
 					queryBuilder: [equalsRule('operation', 'action', 'text')],
 				},
 				{
+					key: 'reveal',
+					label: t('logging:tab.reveal'),
+					icon: 'Eye',
+					queryBuilder: [equalsRule('operation', 'reveal', 'text')],
+				},
+				{
 					key: 'create',
 					label: t('logging:tab.create'),
 					icon: 'Plus',

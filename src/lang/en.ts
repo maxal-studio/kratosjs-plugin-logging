@@ -20,6 +20,7 @@ const en = {
 	'tab.list': 'List',
 	'tab.list_related': 'List Related',
 	'tab.action': 'Action',
+	'tab.reveal': 'Reveal',
 	'tab.create': 'Create',
 	'tab.update': 'Update',
 	'tab.delete': 'Delete',

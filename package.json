@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-logging",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Operation audit logging for KratosJs panels (MongoDB + SQL)",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",

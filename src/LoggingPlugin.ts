@@ -132,6 +132,7 @@ export type LoggedOperation =
 	| 'update'
 	| 'delete'
 	| 'action'
+	| 'reveal'
 	| 'error'
 	| 'media'
 	| 'auth'
@@ -161,6 +162,10 @@ export const AUTH_EVENTS = [
 	'password_reset_completed',
 	'email_change_requested',
 	'email_changed',
+	// auth({ oauthServer }), KratosJs 5.4
+	'oauth_authorized',
+	'oauth_denied',
+	'oauth_grant_revoked',
 	// @maxal_studio/kratosjs-plugin-2fa
 	'two_factor_setup_started',
 	'two_factor_enabled',
@@ -194,7 +199,9 @@ export interface LoggingPluginOptions {
 	/**
 	 * What to log. Default: writes (`create`, `update`, `delete`, `action`), `error` and
 	 * `media`. Reads (`list`, `listRelated`, `findById`) add one row per request; opt in only
-	 * when you need an access trail.
+	 * when you need an access trail. `reveal` (KratosJs 5.4 masked fields) writes who looked at
+	 * which field of which record **before** the value is shown: when the row cannot be written,
+	 * the value is not shown.
 	 */
 	operations?: LoggedOperation[];
 	/**
@@ -237,6 +244,14 @@ export interface LoggingPluginOptions {
 	authEvents?: string[];
 }
 
+/** What the plugin reads of core's `RevealEvent` (KratosJs 5.4). */
+interface RevealedField {
+	field: string;
+	recordId: unknown;
+	user?: { id?: unknown };
+	ip?: string;
+}
+
 const DEFAULT_OPERATIONS: LoggedOperation[] = ['create', 'update', 'delete', 'action', 'error', 'media', 'auth'];
 
 /** Rows a prune deletes per statement. */
@@ -267,6 +282,7 @@ export class LoggingPlugin extends Plugin {
 	private timer?: ReturnType<typeof setInterval>;
 	private unsubscribe: Array<() => void> = [];
 	private hashKey?: Buffer | null;
+	private maskedNames?: Set<string>;
 
 	constructor(options: LoggingPluginOptions = {}) {
 		super();
@@ -326,6 +342,7 @@ export class LoggingPlugin extends Plugin {
 	 */
 	async boot(_em: EntityManager, panel: Panel = this.panel): Promise<void> {
 		this.panel ??= panel;
+		this.maskedNames = undefined;
 		if (this.logEntity) this.hookResources(this.panel);
 		if (this.options.retentionDays !== undefined) {
 			this.stop();
@@ -460,7 +477,24 @@ export class LoggingPlugin extends Plugin {
 		return `hmac:${crypto.createHmac('sha256', this.hashKey).update(text).digest('hex').slice(0, 16)}`;
 	}
 
-	/** `redact()` plus the app's `redact.fields` and `hashFields`. */
+	/**
+	 * The masked fields of the panel's resources (KratosJs 5.4 `static maskedFields`), by the names
+	 * records carry them under: what the panel hides is not in the log either.
+	 */
+	private maskedFieldNames(): Set<string> {
+		if (this.maskedNames) return this.maskedNames;
+		const names = new Set<string>();
+		// Not in KratosJs before 5.4
+		const masking = (this.panel as { masking?: { rowNamesOf?(registered: unknown): Iterable<string> } }).masking;
+		if (typeof masking?.rowNamesOf === 'function') {
+			for (const registered of this.panel.getResources().values()) {
+				for (const name of masking.rowNamesOf(registered)) names.add(normalizeName(name));
+			}
+		}
+		return (this.maskedNames = names);
+	}
+
+	/** `redact()` plus the app's `redact.fields` and `hashFields`, and the panel's masked fields. */
 	private redactValue(value: unknown, depth = 0): unknown {
 		if (value === null || typeof value !== 'object') return value;
 		if (value instanceof Date) return value;
@@ -473,6 +507,7 @@ export class LoggingPlugin extends Plugin {
 			const name = normalizeName(key);
 			if (isSensitiveField(key) || this.redactNames.has(name)) out[key] = '[redacted]';
 			else if (this.hashNames.has(name)) out[key] = item === null || item === undefined ? item : this.hashField(item);
+			else if (this.maskedFieldNames().has(name)) out[key] = '[redacted]';
 			else out[key] = this.redactValue(item, depth + 1);
 		}
 		return out;
@@ -575,7 +610,7 @@ export class LoggingPlugin extends Plugin {
 
 	private createLoggingHooks(ResourceClass: ResourceClass) {
 		const resourceSlug = ResourceClass.getSlug();
-		const hooks: Record<string, Array<(ctx: HookContext) => Promise<void>>> = {};
+		const hooks: Record<string, Array<(ctx: any) => Promise<void>>> = {};
 		const on = (operation: LoggedOperation, hook: string, fn: (ctx: HookContext) => Promise<void>) => {
 			if (this.operations.has(operation)) hooks[hook] = [fn];
 		};
@@ -587,6 +622,8 @@ export class LoggingPlugin extends Plugin {
 		on('findById', 'afterFindById', ctx => this.logOperation(ctx, resourceSlug, 'findById'));
 		on('action', 'afterAction', ctx => this.logAction(ctx, resourceSlug));
 		on('error', 'onError', ctx => this.logError(ctx, resourceSlug));
+		// KratosJs before 5.4 has no masked fields and never calls it
+		if (this.operations.has('reveal')) hooks.onReveal = [event => this.logReveal(event, resourceSlug)];
 		return hooks;
 	}
 
@@ -642,6 +679,27 @@ export class LoggingPlugin extends Plugin {
 			await this.write({ ...row, operation, data });
 		} catch (error) {
 			getLogger().error('[LoggingPlugin] Failed to log operation', { error });
+		}
+	}
+
+	/**
+	 * Who looked at the value behind a mask. Unlike every other row a failure is **not** swallowed:
+	 * KratosJs shows the value only after this finished. The value itself is never stored.
+	 */
+	private async logReveal(event: RevealedField, resourceSlug: string): Promise<void> {
+		const { user, field, recordId } = event;
+		try {
+			await this.write({
+				resource: resourceSlug,
+				operation: 'reveal',
+				recordId: String(recordId),
+				userId: user?.id !== undefined && user?.id !== null ? String(user.id) : undefined,
+				ip: storableIp(event.ip),
+				data: { field, ids: [String(recordId)] },
+			});
+		} catch (error) {
+			getLogger().error('[LoggingPlugin] Failed to log a reveal: the value is not shown', { error });
+			throw error;
 		}
 	}
 

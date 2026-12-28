@@ -62,6 +62,18 @@ describe('auth events (Gamnoid #11)', () => {
 		expect(JSON.stringify(rows)).not.toContain(created.plainText);
 	});
 
+	it('logs the connected apps of the OAuth server (KratosJs 5.4)', async () => {
+		const who = { guard: 'web', userSource: 'default', userId: String(userId), clientId: 'launcher', grantId: 'g1' };
+		const { events } = app.panel.auth();
+		await events.emit('oauth_authorized' as any, { ...who, ip: '192.0.2.7', scopes: ['library:read'] });
+		await events.emit('oauth_grant_revoked' as any, { ...who, reason: 'refresh_reused' });
+		const rows = await app.logs({ resource: 'auth' });
+		const allowed = rows.find(r => r.operation === 'auth.oauth_authorized');
+		expect(allowed).toMatchObject({ userId: String(userId), recordId: String(userId), ip: '192.0.2.7' });
+		expect(allowed.data).toMatchObject({ clientId: 'launcher', grantId: 'g1', scopes: ['library:read'] });
+		expect(rows.find(r => r.operation === 'auth.oauth_grant_revoked').data.reason).toBe('refresh_reused');
+	});
+
 	it('logs session revocation and fresh-auth confirmations', async () => {
 		const client = await app.as(userId);
 		await client.post('/auth/confirm', { method: 'password', payload: { password: 'nope-nope-nope' } });

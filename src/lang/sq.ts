@@ -23,6 +23,7 @@ const sq = {
 	'tab.list': 'Lista',
 	'tab.list_related': 'Lista e Lidhur',
 	'tab.action': 'Veprimi',
+	'tab.reveal': 'Shfaqje e vlerës',
 	'tab.create': 'Krijo',
 	'tab.update': 'Përditëso',
 	'tab.delete': 'Fshi',
