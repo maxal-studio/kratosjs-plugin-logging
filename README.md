@@ -101,7 +101,8 @@ Failures are rows with the operation **`error`** (one Error tab), `data: { opera
 
 KratosJs 5.4 can mask fields (`static maskedFields = { email: mask.email({ reveal: true }) }`). With `'reveal'` in
 `operations`, every look at a value is a row with the operation **`reveal`** (the **Reveal** tab): `userId`, `recordId`, `ip`
-and `data: { field, ids }`, never the value. The row is written first: when that fails, the value is not shown.
+and `data: { field, ids }`, never the value. When the reveal asks for something first (`reveal: { form }`, KratosJs 5.5), the
+answers are in `data.formData`, with or without `logRecordData` (sensitive names as `[redacted]`). The row is written first: when that fails, the value is not shown.
 
 ```ts
 new LoggingPlugin({ operations: ["create", "update", "delete", "action", "error", "media", "auth", "reveal"] });

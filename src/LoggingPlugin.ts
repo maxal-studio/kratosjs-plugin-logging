@@ -201,7 +201,8 @@ export interface LoggingPluginOptions {
 	 * `media`. Reads (`list`, `listRelated`, `findById`) add one row per request; opt in only
 	 * when you need an access trail. `reveal` (KratosJs 5.4 masked fields) writes who looked at
 	 * which field of which record **before** the value is shown: when the row cannot be written,
-	 * the value is not shown.
+	 * the value is not shown. What the reveal's form asked for (KratosJs 5.5) is in the row's
+	 * `data.formData`, also without `logRecordData`; sensitive names are redacted.
 	 */
 	operations?: LoggedOperation[];
 	/**
@@ -248,6 +249,8 @@ export interface LoggingPluginOptions {
 interface RevealedField {
 	field: string;
 	recordId: unknown;
+	/** What the reveal asked for first (KratosJs 5.5). */
+	formData?: Record<string, unknown>;
 	user?: { id?: unknown };
 	ip?: string;
 }
@@ -687,7 +690,7 @@ export class LoggingPlugin extends Plugin {
 	 * KratosJs shows the value only after this finished. The value itself is never stored.
 	 */
 	private async logReveal(event: RevealedField, resourceSlug: string): Promise<void> {
-		const { user, field, recordId } = event;
+		const { user, field, recordId, formData } = event;
 		try {
 			await this.write({
 				resource: resourceSlug,
@@ -695,7 +698,14 @@ export class LoggingPlugin extends Plugin {
 				recordId: String(recordId),
 				userId: user?.id !== undefined && user?.id !== null ? String(user.id) : undefined,
 				ip: storableIp(event.ip),
-				data: { field, ids: [String(recordId)] },
+				data: {
+					field,
+					ids: [String(recordId)],
+					// Also without logRecordData: the form asks for it to have it in this row
+					...(formData && Object.keys(formData).length > 0
+						? { formData: this.capped(this.redactValue(formData)) }
+						: {}),
+				},
 			});
 		} catch (error) {
 			getLogger().error('[LoggingPlugin] Failed to log a reveal: the value is not shown', { error });

@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.2.0 (unreleased)
+
+No action needed. Works with KratosJs `^5.0.0`.
+
+### Added
+
+- **What a reveal asked for**: with KratosJs 5.5 `reveal: { form }`, the `reveal` row's `data.formData` holds the answers (a reason,
+  a ticket number), also without `logRecordData`. Sensitive names are stored as `[redacted]`.
+
 ## 5.1.0
 
 No action needed. Works with KratosJs `^5.0.0`; masked fields need 5.4.
