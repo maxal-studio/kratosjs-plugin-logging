@@ -1,4 +1,4 @@
-import { Migration } from '@mikro-orm/migrations';
+import { Migration } from './SqlMigration';
 import { sqlDialect } from '@maxal_studio/kratosjs';
 
 /**

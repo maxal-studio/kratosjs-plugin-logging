@@ -9,6 +9,11 @@ No action needed. Works with KratosJs `^5.0.0`.
 - **What a reveal asked for**: with KratosJs 5.5 `reveal: { form }`, the `reveal` row's `data.formData` holds the answers (a reason,
   a ticket number), also without `logRecordData`. Sensitive names are stored as `[redacted]`.
 
+### Fixed
+
+- The plugin loads in an app that does not have `@mikro-orm/migrations` (an optional peer: only an app that runs migrations
+  needs it). Importing the plugin failed there with "Cannot find package".
+
 ## 5.1.0
 
 No action needed. Works with KratosJs `^5.0.0`; masked fields need 5.4.

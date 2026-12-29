@@ -1,4 +1,4 @@
-import { Migration } from '@mikro-orm/migrations';
+import { Migration } from './SqlMigration';
 import { sqlSchema } from '@maxal_studio/kratosjs';
 
 /**
